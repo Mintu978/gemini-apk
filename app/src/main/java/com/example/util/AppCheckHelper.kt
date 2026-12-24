@@ -1,8 +1,10 @@
 package com.example.util
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import androidx.core.content.edit
 import com.example.BuildConfig
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
@@ -31,9 +33,10 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     Context.MODE_PRIVATE
                 )
                 // Must use commit() synchronously before DebugAppCheckProviderFactory reads it.
-                prefs.edit()
-                    .putString(DEBUG_SECRET_KEY, debugToken)
-                    .commit()
+                @SuppressLint("ApplySharedPref")
+                prefs.edit(commit = true) {
+                    putString(DEBUG_SECRET_KEY, debugToken)
+                }
                 Log.d(TAG, "App Check debug secret configured successfully.")
             } else {
                 Log.w(TAG, "No debug token found in Intent extra.")
@@ -44,6 +47,8 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             )
             Log.d(TAG, "DebugAppCheckProviderFactory installed.")
         } else {
+            // Dynamic lookup avoids crashing if recaptcha_site_key is absent in a local fork.
+            @SuppressLint("DiscouragedApi")
             val resId = context.resources.getIdentifier(
                 RECAPTCHA_SITE_KEY_RES,
                 "string",

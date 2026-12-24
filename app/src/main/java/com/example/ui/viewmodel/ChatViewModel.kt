@@ -14,6 +14,7 @@ import com.example.data.local.SettingsStore
 import com.example.data.model.AppMode
 import com.example.data.model.AppSettings
 import com.example.data.model.AttachmentType
+import com.example.data.model.CanvasDocument
 import com.example.data.model.ChatMessageUi
 import com.example.data.model.ChatThreadSummary
 import com.example.data.model.GeminiModelOption
@@ -21,10 +22,16 @@ import com.example.data.model.LocalNoteUi
 import com.example.data.model.MessageRole
 import com.example.data.model.PendingAttachment
 import com.example.data.model.PersonaPreset
+import com.example.data.model.SavedAttachmentMeta
 import com.example.data.model.SuggestionChip
+import com.example.data.model.ThinkingBudgetOption
+import com.example.data.model.AppUpdateInfo
 import com.example.data.model.ToolExecutionLog
 import com.example.data.repository.ChatRepository
+import com.example.util.AppUpdater
 import com.example.util.ImageCompressor
+import com.example.util.InstallLaunchResult
+import com.example.util.UpdateCheckResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
@@ -54,8 +61,19 @@ data class ChatUiState(
     val lastFailedPrompt: String? = null,
     val drawerSearchQuery: String = "",
     val speakingMessageId: Long? = null,
-    val statusNotice: String? = null
+    val statusNotice: String? = null,
+    val activeCanvas: CanvasDocument? = null
 )
+
+sealed interface UpdateUiState {
+    data object Idle : UpdateUiState
+    data object Checking : UpdateUiState
+    data class UpToDate(val currentVersion: String, val latestTag: String?) : UpdateUiState
+    data class UpdateAvailable(val info: AppUpdateInfo) : UpdateUiState
+    data class Downloading(val info: AppUpdateInfo, val progress: Float) : UpdateUiState
+    data class ReadyToInstall(val info: AppUpdateInfo, val apkPath: String) : UpdateUiState
+    data class Error(val message: String) : UpdateUiState
+}
 
 class ChatViewModel(application: Application) : AndroidViewModel(application), TextToSpeech.OnInitListener {
     private val appContext = application.applicationContext
@@ -74,10 +92,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val filteredThreads: StateFlow<List<ChatThreadSummary>> =
-        combine(
-            chatRepository.threadSummaries,
-            _uiState
-        ) { threads, state ->
+        combine(chatRepository.threadSummaries, _uiState) { threads, state ->
             val q = state.drawerSearchQuery.trim()
             if (q.isBlank()) threads else threads.filter { it.title.contains(q, ignoreCase = true) }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -90,34 +105,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    private val _updateState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
+    val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
+
     private var generationJob: Job? = null
+    private var updateJob: Job? = null
+    private var didAutoCheckUpdates = false
     private var tts: TextToSpeech? = null
     private var ttsReady = false
-
-    val homeSuggestions = listOf(
-        SuggestionChip(
-            title = "Search today's tech news",
-            prompt = "Summarize the biggest tech and AI news happening right now.",
-            preferredMode = AppMode.CHAT,
-            preferredModel = GeminiModelOption.HELIUM
-        ),
-        SuggestionChip(
-            title = "Think through a puzzle",
-            prompt = "Solve step by step: Three boxes are labeled Apples, Oranges, and Mixed, but every label is wrong. You may pick only one fruit from one box. How do you relabel all three?",
-            preferredMode = AppMode.CHAT,
-            preferredModel = GeminiModelOption.CARBON
-        ),
-        SuggestionChip(
-            title = "Save a quick note",
-            prompt = "Save a local note titled Weekend Errands with: buy coffee beans, pick up groceries, and water the plants.",
-            preferredMode = AppMode.TASK
-        ),
-        SuggestionChip(
-            title = "Set a 7:00 AM alarm",
-            prompt = "Set an alarm for 7:00 AM labeled Morning routine.",
-            preferredMode = AppMode.TASK
-        )
-    )
 
     init {
         viewModelScope.launch {
@@ -125,30 +120,108 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
                 if (_uiState.value.activeThreadId == null && !_uiState.value.isGenerating) {
                     _uiState.value = _uiState.value.copy(selectedModel = loaded.defaultModel)
                 }
+                if (!didAutoCheckUpdates) {
+                    didAutoCheckUpdates = true
+                    if (loaded.autoCheckUpdates && loaded.githubRepo.isNotBlank() && ImageCompressor.isOnline(appContext)) {
+                        checkForAppUpdates(manual = false, repoOverride = loaded.githubRepo)
+                    }
+                }
             }
         }
+    }
+
+    fun singleSuggestionForMode(mode: AppMode): SuggestionChip = when (mode) {
+        AppMode.CHAT -> SuggestionChip(
+            title = "Summarize today's top tech news",
+            prompt = "Summarize the biggest tech and AI news happening right now.",
+            preferredMode = AppMode.SEARCH,
+            preferredModel = GeminiModelOption.HELIUM
+        )
+        AppMode.TASK -> SuggestionChip(
+            title = "Set a 7:00 AM alarm",
+            prompt = "Set an alarm for 7:00 AM labeled Morning routine.",
+            preferredMode = AppMode.TASK
+        )
+        AppMode.THINK -> SuggestionChip(
+            title = "Solve a logic puzzle step by step",
+            prompt = "Three boxes are labeled Apples, Oranges, and Mixed, but every label is wrong. You may pick only one fruit from one box. How do you relabel all three?",
+            preferredMode = AppMode.THINK,
+            preferredModel = GeminiModelOption.CARBON
+        )
+        AppMode.SEARCH -> SuggestionChip(
+            title = "Check latest Android releases",
+            prompt = "What are the latest Android OS updates and highlights right now?",
+            preferredMode = AppMode.SEARCH,
+            preferredModel = GeminiModelOption.HELIUM
+        )
+        AppMode.IMAGE -> SuggestionChip(
+            title = "Create a minimalist blue nebula wallpaper",
+            prompt = "A sleek minimalist deep-black and glowing sapphire blue nebula silk wave wallpaper, ultra crisp, dark-mode aesthetic",
+            preferredMode = AppMode.IMAGE,
+            preferredModel = GeminiModelOption.IMAGE_NANO
+        )
+        AppMode.CANVAS -> SuggestionChip(
+            title = "Draft a Kotlin Coroutines cheat sheet",
+            prompt = "Draft a concise, practical Kotlin Coroutines & Flow reference sheet with clean examples.",
+            preferredMode = AppMode.CANVAS
+        )
+        AppMode.VOICE -> SuggestionChip(
+            title = "Give me a 2-sentence morning briefing",
+            prompt = "Give me a quick, friendly two-sentence idea for starting a productive day.",
+            preferredMode = AppMode.VOICE
+        )
     }
 
     fun updateComposerText(value: String) {
         _uiState.value = _uiState.value.copy(composerText = value)
     }
 
-    fun appendVoiceText(spoken: String) {
+    fun editUserPrompt(text: String) {
+        _uiState.value = _uiState.value.copy(composerText = text)
+    }
+
+    fun appendVoiceText(spoken: String, autoSendIfVoiceMode: Boolean = false) {
         val clean = spoken.trim()
         if (clean.isBlank()) return
         val current = _uiState.value.composerText
         val merged = if (current.isBlank()) clean else "$current $clean"
         _uiState.value = _uiState.value.copy(composerText = merged)
+        if (autoSendIfVoiceMode && _uiState.value.mode == AppMode.VOICE) {
+            sendMessage()
+        }
     }
 
     fun setMode(mode: AppMode) {
-        _uiState.value = _uiState.value.copy(mode = mode, inlineError = null)
+        val suggestedModel = when (mode) {
+            AppMode.IMAGE -> GeminiModelOption.IMAGE_NANO
+            AppMode.THINK -> GeminiModelOption.CARBON
+            AppMode.SEARCH -> GeminiModelOption.HELIUM
+            else -> if (_uiState.value.selectedModel == GeminiModelOption.IMAGE_NANO) {
+                settings.value.defaultModel.takeUnless { it == GeminiModelOption.IMAGE_NANO } ?: GeminiModelOption.HELIUM
+            } else {
+                _uiState.value.selectedModel
+            }
+        }
+        _uiState.value = _uiState.value.copy(
+            mode = mode,
+            selectedModel = suggestedModel,
+            inlineError = null
+        )
     }
 
     fun selectModel(model: GeminiModelOption) {
-        _uiState.value = _uiState.value.copy(selectedModel = model)
+        val adjustedMode = if (model == GeminiModelOption.IMAGE_NANO) {
+            AppMode.IMAGE
+        } else if (_uiState.value.mode == AppMode.IMAGE) {
+            AppMode.CHAT
+        } else {
+            _uiState.value.mode
+        }
+        _uiState.value = _uiState.value.copy(selectedModel = model, mode = adjustedMode)
         viewModelScope.launch {
-            settingsStore.updateDefaultModel(model)
+            if (model != GeminiModelOption.IMAGE_NANO) {
+                settingsStore.updateDefaultModel(model)
+            }
         }
     }
 
@@ -168,6 +241,23 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
         _uiState.value = _uiState.value.copy(statusNotice = message)
     }
 
+    fun openCanvas(message: ChatMessageUi) {
+        val title = message.canvasTitle ?: message.text.lines()
+            .firstOrNull { it.trim().startsWith("# ") }
+            ?.trim()?.removePrefix("# ")?.trim()
+            ?: "Canvas Draft"
+        val lang = if (message.text.contains("```kotlin")) "kotlin"
+        else if (message.text.contains("```python")) "python"
+        else "markdown"
+        _uiState.value = _uiState.value.copy(
+            activeCanvas = CanvasDocument(title = title, content = message.text, languageHint = lang)
+        )
+    }
+
+    fun closeCanvas() {
+        _uiState.value = _uiState.value.copy(activeCanvas = null)
+    }
+
     fun startNewChat() {
         stopGeneration()
         stopSpeaking()
@@ -175,7 +265,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
         _uiState.value = ChatUiState(
             activeThreadId = null,
             mode = _uiState.value.mode,
-            selectedModel = settings.value.defaultModel
+            selectedModel = if (_uiState.value.mode == AppMode.IMAGE) GeminiModelOption.IMAGE_NANO else settings.value.defaultModel
         )
     }
 
@@ -193,9 +283,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
 
     fun deleteThread(threadId: Long) {
         viewModelScope.launch {
-            if (_uiState.value.activeThreadId == threadId) {
-                startNewChat()
-            }
+            if (_uiState.value.activeThreadId == threadId) startNewChat()
             chatRepository.deleteThread(threadId)
         }
     }
@@ -208,55 +296,70 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
         }
     }
 
-    fun attachImageUri(uri: Uri) {
-        viewModelScope.launch {
-            val result = ImageCompressor.compressUriToCache(appContext, uri)
-            result.onSuccess { compressed ->
-                val attachment = PendingAttachment(
-                    id = UUID.randomUUID().toString(),
-                    type = AttachmentType.IMAGE,
-                    displayName = compressed.displayName,
-                    sizeBytes = compressed.sizeBytes,
-                    filePath = compressed.filePath
-                )
-                // Keep at most 1 image attached per turn to stay lightweight on low-RAM phones.
-                val filtered = _uiState.value.attachments.filterNot { it.type == AttachmentType.IMAGE }
-                _uiState.value.attachments
-                    .filter { it.type == AttachmentType.IMAGE }
-                    .forEach { ImageCompressor.deleteAttachmentFile(it.filePath) }
-                _uiState.value = _uiState.value.copy(
-                    attachments = filtered + attachment,
-                    selectedModel = GeminiModelOption.NEON,
-                    statusNotice = "Image compressed (${compressed.width}×${compressed.height}) • Using Neon Vision"
-                )
-            }.onFailure { err ->
-                Log.e(TAG, "Image compression failed", err)
-                _uiState.value = _uiState.value.copy(
-                    inlineError = err.localizedMessage ?: "Couldn't attach image."
-                )
+    // Unlimited multi-file attachment support — zero artificial count cap.
+    fun attachMultipleUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        uris.forEach { uri ->
+            val tempId = UUID.randomUUID().toString()
+            val placeholder = PendingAttachment(
+                id = tempId,
+                type = AttachmentType.MEDIA_FILE,
+                displayName = "Preparing file…",
+                mimeType = "application/octet-stream",
+                sizeBytes = 0L,
+                isPreparing = true,
+                uploadProgress = 0.05f
+            )
+            _uiState.value = _uiState.value.copy(attachments = _uiState.value.attachments + placeholder)
+
+            viewModelScope.launch {
+                val res = ImageCompressor.prepareAnyUri(appContext, uri) { progress ->
+                    updateAttachment(tempId) { it.copy(uploadProgress = progress) }
+                }
+                res.onSuccess { prepared ->
+                    updateAttachment(tempId) {
+                        it.copy(
+                            type = prepared.type,
+                            displayName = prepared.displayName,
+                            mimeType = prepared.mimeType,
+                            sizeBytes = prepared.sizeBytes,
+                            filePath = prepared.filePath,
+                            textContent = prepared.textContent,
+                            isPreparing = false,
+                            uploadProgress = null,
+                            warning = prepared.warning
+                        )
+                    }
+                    if (prepared.type == AttachmentType.IMAGE && _uiState.value.mode == AppMode.CHAT) {
+                        _uiState.value = _uiState.value.copy(selectedModel = GeminiModelOption.NEON)
+                    }
+                }.onFailure { err ->
+                    Log.e(TAG, "Failed to prepare attachment", err)
+                    removeAttachment(tempId)
+                    _uiState.value = _uiState.value.copy(
+                        inlineError = err.localizedMessage ?: "Couldn't attach file."
+                    )
+                }
             }
         }
     }
 
     fun attachCameraBitmap(bitmap: Bitmap) {
         viewModelScope.launch {
-            val result = ImageCompressor.saveBitmapToCache(appContext, bitmap)
-            result.onSuccess { compressed ->
+            val result = ImageCompressor.saveCameraBitmapToCache(appContext, bitmap)
+            result.onSuccess { prepared ->
                 val attachment = PendingAttachment(
                     id = UUID.randomUUID().toString(),
                     type = AttachmentType.IMAGE,
-                    displayName = compressed.displayName,
-                    sizeBytes = compressed.sizeBytes,
-                    filePath = compressed.filePath
+                    displayName = prepared.displayName,
+                    mimeType = prepared.mimeType,
+                    sizeBytes = prepared.sizeBytes,
+                    filePath = prepared.filePath
                 )
-                val filtered = _uiState.value.attachments.filterNot { it.type == AttachmentType.IMAGE }
-                _uiState.value.attachments
-                    .filter { it.type == AttachmentType.IMAGE }
-                    .forEach { ImageCompressor.deleteAttachmentFile(it.filePath) }
+                val targetModel = if (_uiState.value.mode == AppMode.IMAGE) GeminiModelOption.IMAGE_NANO else GeminiModelOption.NEON
                 _uiState.value = _uiState.value.copy(
-                    attachments = filtered + attachment,
-                    selectedModel = GeminiModelOption.NEON,
-                    statusNotice = "Photo ready (${compressed.width}×${compressed.height}) • Using Neon Vision"
+                    attachments = _uiState.value.attachments + attachment,
+                    selectedModel = targetModel
                 )
             }.onFailure { err ->
                 Log.e(TAG, "Camera capture save failed", err)
@@ -267,43 +370,27 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
         }
     }
 
-    fun attachTextFileUri(uri: Uri) {
-        viewModelScope.launch {
-            val result = ImageCompressor.readTextFile(appContext, uri)
-            result.onSuccess { fileRes ->
-                val attachment = PendingAttachment(
-                    id = UUID.randomUUID().toString(),
-                    type = AttachmentType.TEXT_FILE,
-                    displayName = fileRes.displayName,
-                    sizeBytes = fileRes.sizeBytes,
-                    textContent = fileRes.content
-                )
-                val filtered = _uiState.value.attachments.filterNot { it.type == AttachmentType.TEXT_FILE }
-                _uiState.value = _uiState.value.copy(
-                    attachments = filtered + attachment,
-                    statusNotice = if (fileRes.truncated) {
-                        "Attached ${fileRes.displayName} (first 64 KB)"
-                    } else {
-                        "Attached ${fileRes.displayName}"
-                    }
-                )
-            }.onFailure { err ->
-                Log.e(TAG, "Text file read failed", err)
-                _uiState.value = _uiState.value.copy(
-                    inlineError = err.localizedMessage ?: "Couldn't read text file."
-                )
-            }
-        }
-    }
-
     fun removeAttachment(id: String) {
         val target = _uiState.value.attachments.firstOrNull { it.id == id }
-        if (target?.type == AttachmentType.IMAGE) {
-            ImageCompressor.deleteAttachmentFile(target.filePath)
+        if (target?.type != AttachmentType.TEXT_FILE) {
+            ImageCompressor.deleteAttachmentFile(target?.filePath)
         }
         _uiState.value = _uiState.value.copy(
             attachments = _uiState.value.attachments.filterNot { it.id == id }
         )
+    }
+
+    fun saveGeneratedImageToGallery(filePath: String) {
+        viewModelScope.launch {
+            val res = ImageCompressor.saveImageToGallery(appContext, filePath)
+            res.onSuccess { msg -> showStatusNotice(msg) }
+                .onFailure { err -> _uiState.value = _uiState.value.copy(inlineError = err.localizedMessage ?: "Couldn't save image.") }
+        }
+    }
+
+    fun shareGeneratedImage(filePath: String) {
+        val res = ImageCompressor.shareImageFile(appContext, filePath)
+        res.onFailure { err -> _uiState.value = _uiState.value.copy(inlineError = err.localizedMessage ?: "Couldn't share image.") }
     }
 
     fun sendSuggestion(chip: SuggestionChip) {
@@ -339,6 +426,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
 
     fun sendMessage(overridePrompt: String? = null, saveUserCopy: Boolean = true) {
         if (_uiState.value.isGenerating) return
+        if (_uiState.value.attachments.any { it.isPreparing }) {
+            showStatusNotice("Wait for files to finish preparing…")
+            return
+        }
 
         val prompt = (overridePrompt ?: _uiState.value.composerText).trim()
         val pending = if (overridePrompt == null) _uiState.value.attachments else emptyList()
@@ -354,12 +445,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
 
         val currentSettings = settings.value
         val currentMode = _uiState.value.mode
-        val imageAttachment = pending.firstOrNull { it.type == AttachmentType.IMAGE }
-        val fileAttachment = pending.firstOrNull { it.type == AttachmentType.TEXT_FILE }
-        val requestedModel = if (imageAttachment != null) {
-            GeminiModelOption.NEON
-        } else {
-            _uiState.value.selectedModel
+        val imageAttachments = pending.filter { it.type == AttachmentType.IMAGE }
+        val requestedModel = when {
+            currentMode == AppMode.IMAGE -> GeminiModelOption.IMAGE_NANO
+            currentMode == AppMode.SEARCH -> GeminiModelOption.HELIUM
+            currentMode == AppMode.THINK && currentSettings.thinkingBudget == ThinkingBudgetOption.HIGH -> GeminiModelOption.CARBON
+            imageAttachments.isNotEmpty() -> GeminiModelOption.NEON
+            else -> _uiState.value.selectedModel
         }
 
         if (overridePrompt == null) {
@@ -374,41 +466,57 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
 
         generationJob = viewModelScope.launch {
             var threadId = _uiState.value.activeThreadId
-            val bitmapForAi = imageAttachment?.filePath?.let { ImageCompressor.loadBitmapForAi(it) }
+            val loadedBitmaps = mutableListOf<Bitmap>()
             try {
+                for (att in imageAttachments) {
+                    att.filePath?.let { path ->
+                        ImageCompressor.loadBitmapForAi(path)?.let { loadedBitmaps.add(it) }
+                    }
+                }
+
                 if (threadId == null) {
-                    val titleSeed = prompt.ifBlank { imageAttachment?.displayName ?: fileAttachment?.displayName ?: "New chat" }
+                    val titleSeed = prompt.ifBlank { pending.firstOrNull()?.displayName ?: "New chat" }
                     threadId = chatRepository.createThread(titleSeed, currentMode, requestedModel.id)
                     _uiState.value = _uiState.value.copy(activeThreadId = threadId)
                 }
 
-                // Pull the bounded 12-message window BEFORE saving the new user turn.
                 val historyWindow = chatRepository.getRecentContextMessages(
                     threadId = threadId,
                     limit = ChatRepository.MAX_CONTEXT_MESSAGES
                 )
 
                 if (saveUserCopy) {
+                    val metaList = pending.map { att ->
+                        SavedAttachmentMeta(
+                            displayName = att.displayName,
+                            type = att.type,
+                            mimeType = att.mimeType,
+                            sizeBytes = att.sizeBytes,
+                            filePath = att.filePath,
+                            textSnippet = att.textContent?.take(2000)
+                        )
+                    }
                     chatRepository.saveUserMessage(
                         threadId = threadId,
                         text = prompt.ifBlank {
-                            if (imageAttachment != null) "Analyze this image." else "Summarize ${fileAttachment?.displayName ?: "file"}."
+                            if (imageAttachments.isNotEmpty()) "Analyze attached image(s)."
+                            else "Analyze ${pending.size} attached file(s)."
                         },
                         mode = currentMode,
                         modelId = requestedModel.id,
-                        imagePath = imageAttachment?.filePath,
-                        attachmentName = fileAttachment?.displayName,
-                        attachmentText = fileAttachment?.textContent
+                        attachments = metaList
                     )
                 }
 
                 val liveTools = mutableListOf<ToolExecutionLog>()
-                val placeholderBadge = when {
-                    imageAttachment != null -> "Neon • Vision"
-                    currentMode == AppMode.TASK -> "${requestedModel.shortName} • Task"
-                    requestedModel == GeminiModelOption.CARBON -> "Carbon • High Thinking"
-                    currentSettings.searchGroundingEnabled && requestedModel == GeminiModelOption.HELIUM -> "Helium • Web"
-                    else -> requestedModel.shortName
+                val placeholderBadge = when (currentMode) {
+                    AppMode.IMAGE -> "Nano Banana 2.1 • Image"
+                    AppMode.TASK -> "${requestedModel.shortName} • Task"
+                    AppMode.THINK -> "${requestedModel.shortName} • Think"
+                    AppMode.SEARCH -> "Helium • Search"
+                    AppMode.CANVAS -> "${requestedModel.shortName} • Canvas"
+                    AppMode.VOICE -> "${requestedModel.shortName} • Voice"
+                    AppMode.CHAT -> if (imageAttachments.isNotEmpty()) "Neon • Vision" else requestedModel.shortName
                 }
 
                 _uiState.value = _uiState.value.copy(
@@ -429,13 +537,25 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
 
                 val sysInstruction = currentSettings.effectiveSystemInstruction(currentMode)
 
-                val outcome = if (currentMode == AppMode.TASK) {
-                    geminiRepository.runTaskAgent(
+                val outcome = when (currentMode) {
+                    AppMode.IMAGE -> geminiRepository.generateOrEditImage(
+                        prompt = prompt,
+                        inputBitmaps = loadedBitmaps,
+                        onStatus = { status ->
+                            _uiState.value = _uiState.value.copy(
+                                streamingMessage = _uiState.value.streamingMessage?.copy(
+                                    text = status,
+                                    isThinking = true
+                                )
+                            )
+                        }
+                    )
+
+                    AppMode.TASK -> geminiRepository.runTaskAgent(
                         history = historyWindow,
                         userText = prompt,
-                        attachedImage = bitmapForAi,
-                        attachedFileName = fileAttachment?.displayName,
-                        attachedFileText = fileAttachment?.textContent,
+                        attachments = pending,
+                        loadedBitmaps = loadedBitmaps,
                         selectedModel = requestedModel,
                         systemInstruction = sysInstruction,
                         onToolEvent = { log ->
@@ -457,57 +577,74 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
                             )
                         }
                     )
-                } else {
-                    geminiRepository.sendChatMessage(
+
+                    else -> geminiRepository.sendConversationMessage(
+                        mode = currentMode,
                         history = historyWindow,
                         userText = prompt,
-                        attachedImage = bitmapForAi,
-                        attachedFileName = fileAttachment?.displayName,
-                        attachedFileText = fileAttachment?.textContent,
+                        attachments = pending,
+                        loadedBitmaps = loadedBitmaps,
                         selectedModel = requestedModel,
+                        thinkingBudget = currentSettings.thinkingBudget,
                         searchGroundingEnabled = currentSettings.searchGroundingEnabled,
                         streamingEnabled = currentSettings.streamingEnabled,
                         systemInstruction = sysInstruction,
-                        onPartialText = { partial ->
+                        onPartialUpdate = { partial, thought ->
                             _uiState.value = _uiState.value.copy(
                                 streamingMessage = _uiState.value.streamingMessage?.copy(
                                     text = partial,
-                                    isThinking = false
+                                    thoughtText = thought,
+                                    isThinking = partial.isBlank()
                                 )
                             )
                         }
                     )
                 }
 
-                // Clear streaming state first so the persisted Room message takes over seamlessly.
                 _uiState.value = _uiState.value.copy(
                     isGenerating = false,
                     streamingMessage = null
                 )
 
-                val savedFollowUps = if (currentSettings.followUpsEnabled && currentMode == AppMode.CHAT) {
+                val savedFollowUps = if (
+                    currentSettings.followUpsEnabled &&
+                    currentMode in setOf(AppMode.CHAT, AppMode.SEARCH, AppMode.THINK)
+                ) {
                     geminiRepository.generateFollowUps(prompt, outcome.text)
                 } else {
                     emptyList()
                 }
 
-                chatRepository.saveModelMessage(
+                val savedId = chatRepository.saveModelMessage(
                     threadId = threadId,
                     text = outcome.text,
+                    thoughtText = outcome.thoughtText,
                     mode = currentMode,
                     modelId = outcome.modelUsed.id,
                     modelBadge = outcome.badge,
+                    generatedImagePath = outcome.generatedImagePath,
                     toolLogs = outcome.toolLogs,
                     sources = outcome.sources,
                     followUps = savedFollowUps,
+                    canvasTitle = outcome.canvasTitle,
                     isError = false
                 )
+
+                // Auto-read aloud in lightweight Voice Turn mode
+                if (currentMode == AppMode.VOICE && currentSettings.autoSpeakVoiceMode) {
+                    speakText(savedId, outcome.text)
+                }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Request timed out", e)
+                val msg = if (currentMode == AppMode.IMAGE) {
+                    "Image generation timed out after 60 seconds. Please try again."
+                } else {
+                    "Request timed out. Please try again or switch to Flash Lite."
+                }
                 _uiState.value = _uiState.value.copy(
                     isGenerating = false,
                     streamingMessage = null,
-                    inlineError = "Request timed out. Please try again or switch to Flash Lite.",
+                    inlineError = msg,
                     lastFailedPrompt = prompt
                 )
             } catch (e: CancellationException) {
@@ -518,15 +655,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Generation failed", e)
-                val friendly = formatFriendlyError(e)
                 _uiState.value = _uiState.value.copy(
                     isGenerating = false,
                     streamingMessage = null,
-                    inlineError = friendly,
+                    inlineError = formatFriendlyError(e),
                     lastFailedPrompt = prompt
                 )
             } finally {
-                bitmapForAi?.recycle()
+                loadedBitmaps.forEach { it.recycle() }
             }
         }
     }
@@ -534,10 +670,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
     fun stopGeneration() {
         generationJob?.cancel()
         generationJob = null
-        _uiState.value = _uiState.value.copy(
-            isGenerating = false,
-            streamingMessage = null
-        )
+        _uiState.value = _uiState.value.copy(isGenerating = false, streamingMessage = null)
     }
 
     // Notes management
@@ -550,12 +683,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
     }
 
     fun deleteNote(id: Long) {
-        viewModelScope.launch {
-            chatRepository.deleteNoteById(id)
-        }
+        viewModelScope.launch { chatRepository.deleteNoteById(id) }
     }
 
     // Settings updates
+    fun setThinkingBudget(budget: ThinkingBudgetOption) {
+        viewModelScope.launch { settingsStore.setThinkingBudget(budget) }
+    }
+
     fun setSearchGrounding(enabled: Boolean) {
         viewModelScope.launch { settingsStore.setSearchGrounding(enabled) }
     }
@@ -568,6 +703,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
         viewModelScope.launch { settingsStore.setFollowUps(enabled) }
     }
 
+    fun setAutoSpeakVoice(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setAutoSpeakVoice(enabled) }
+    }
+
     fun setPersonaPreset(preset: PersonaPreset) {
         viewModelScope.launch { settingsStore.setPersonaPreset(preset) }
     }
@@ -576,17 +715,117 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
         viewModelScope.launch { settingsStore.setCustomPrompt(prompt) }
     }
 
+    fun setGithubRepo(repo: String) {
+        val normalized = AppUpdater.normalizeRepoSlug(repo)
+        viewModelScope.launch {
+            settingsStore.setGithubRepo(normalized)
+            if (normalized.isNotBlank()) {
+                showStatusNotice("Saved update repo: $normalized")
+            }
+        }
+    }
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setAutoCheckUpdates(enabled) }
+    }
+
+    fun checkForAppUpdates(manual: Boolean = true, repoOverride: String? = null) {
+        val repo = AppUpdater.normalizeRepoSlug(repoOverride ?: settings.value.githubRepo)
+        if (repo.isBlank()) {
+            if (manual) {
+                _updateState.value = UpdateUiState.Error("Enter your GitHub repository (owner/repo) first.")
+            }
+            return
+        }
+        if (!ImageCompressor.isOnline(appContext)) {
+            if (manual) {
+                _updateState.value = UpdateUiState.Error("No internet connection.")
+            }
+            return
+        }
+        if (_updateState.value is UpdateUiState.Downloading) return
+
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch {
+            if (manual) {
+                _updateState.value = UpdateUiState.Checking
+            }
+            when (val result = AppUpdater.checkForUpdates(repo)) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    _updateState.value = UpdateUiState.UpdateAvailable(result.info)
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    _updateState.value = if (manual) {
+                        UpdateUiState.UpToDate(result.currentVersion, result.latestTag)
+                    } else {
+                        UpdateUiState.Idle
+                    }
+                }
+                is UpdateCheckResult.Error -> {
+                    _updateState.value = if (manual) {
+                        UpdateUiState.Error(result.message)
+                    } else {
+                        UpdateUiState.Idle
+                    }
+                }
+            }
+        }
+    }
+
+    fun downloadUpdate(info: AppUpdateInfo) {
+        if (!ImageCompressor.isOnline(appContext)) {
+            _updateState.value = UpdateUiState.Error("No internet connection.")
+            return
+        }
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch {
+            _updateState.value = UpdateUiState.Downloading(info, 0f)
+            val result = AppUpdater.downloadApk(appContext, info) { progress ->
+                _updateState.value = UpdateUiState.Downloading(info, progress)
+            }
+            result.onSuccess { file ->
+                _updateState.value = UpdateUiState.ReadyToInstall(info, file.absolutePath)
+                installDownloadedUpdate(file.absolutePath)
+            }.onFailure { err ->
+                _updateState.value = UpdateUiState.Error(err.localizedMessage ?: "Update download failed.")
+            }
+        }
+    }
+
+    fun installDownloadedUpdate(apkPath: String) {
+        when (val result = AppUpdater.launchApkInstaller(appContext, apkPath)) {
+            InstallLaunchResult.Launched -> Unit
+            InstallLaunchResult.NeedsInstallPermission -> {
+                showStatusNotice("Allow installs from this source, then tap Install again.")
+                AppUpdater.openInstallPermissionSettings(appContext)
+            }
+            is InstallLaunchResult.Error -> {
+                _updateState.value = UpdateUiState.Error(result.message)
+            }
+        }
+    }
+
+    fun dismissUpdatePrompt() {
+        if (_updateState.value !is UpdateUiState.Downloading) {
+            _updateState.value = UpdateUiState.Idle
+        }
+    }
+
     // Native lightweight Text-To-Speech
     fun toggleSpeakMessage(message: ChatMessageUi) {
         if (_uiState.value.speakingMessageId == message.id) {
             stopSpeaking()
-            return
+        } else {
+            speakText(message.id, message.text)
         }
+    }
+
+    private fun speakText(messageId: Long, rawText: String) {
         if (tts == null) {
             tts = TextToSpeech(appContext, this)
         }
-        val cleanText = stripMarkdownForSpeech(message.text)
-        _uiState.value = _uiState.value.copy(speakingMessageId = message.id)
+        val cleanText = stripMarkdownForSpeech(rawText)
+        _uiState.value = _uiState.value.copy(speakingMessageId = messageId)
         if (ttsReady) {
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {}
@@ -599,9 +838,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
                     _uiState.value = _uiState.value.copy(speakingMessageId = null)
                 }
             })
-            tts?.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "msg_${message.id}")
+            tts?.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "msg_$messageId")
         } else {
-            showStatusNotice("Initializing voice engine… tap again in a second.")
             _uiState.value = _uiState.value.copy(speakingMessageId = null)
         }
     }
@@ -625,9 +863,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
         clearPendingAttachmentFiles()
     }
 
+    private fun updateAttachment(id: String, transform: (PendingAttachment) -> PendingAttachment) {
+        _uiState.value = _uiState.value.copy(
+            attachments = _uiState.value.attachments.map { if (it.id == id) transform(it) else it }
+        )
+    }
+
     private fun clearPendingAttachmentFiles() {
         _uiState.value.attachments
-            .filter { it.type == AttachmentType.IMAGE }
+            .filter { it.type != AttachmentType.TEXT_FILE }
             .forEach { ImageCompressor.deleteAttachmentFile(it.filePath) }
     }
 
@@ -636,11 +880,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
         val lower = raw.lowercase()
         return when {
             "429" in lower || "quota" in lower || "rate limit" in lower ->
-                "Rate limit reached. Wait a moment or switch to Flash Lite."
+                "Rate limit or quota reached. Wait a moment, switch to Flash Lite, or check plan limits for image generation."
             "app check" in lower || "403" in lower ->
                 "App Check attestation error (403). Please reopen the app or check Firebase AI Logic setup."
             "unknownhost" in lower || "unable to resolve host" in lower || "network" in lower ->
                 "Unable to reach Gemini. Check your internet connection."
+            "not supported" in lower || "unsupported" in lower || "400" in lower ->
+                "This model/mode or file format isn't supported together. Try switching model or removing the file. ($raw)"
             raw.isNotBlank() -> raw
             else -> "Something went wrong. Please try again."
         }

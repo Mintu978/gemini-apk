@@ -22,22 +22,26 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.StickyNote2
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.PhotoLibrary
-import androidx.compose.material.icons.outlined.StickyNote2
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -59,11 +63,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.model.AppSettings
+import com.example.data.model.AppUpdateInfo
 import com.example.data.model.GeminiModelOption
 import com.example.data.model.LocalNoteUi
 import com.example.data.model.PersonaPreset
+import com.example.data.model.ThinkingBudgetOption
+import com.example.ui.viewmodel.UpdateUiState
+import com.example.util.ImageCompressor
 import com.example.ui.theme.GeminiBlack
 import com.example.ui.theme.GeminiChipBg
 import com.example.ui.theme.GeminiChipBorder
@@ -109,8 +118,8 @@ fun AttachmentPickerSheet(
             Spacer(modifier = Modifier.height(2.dp))
             AttachmentOptionRow(
                 icon = Icons.Outlined.PhotoLibrary,
-                title = stringResource(R.string.attach_gallery),
-                subtitle = stringResource(R.string.attach_gallery_desc),
+                title = "Photos (multi-select)",
+                subtitle = "Compressed to ≤1024px to save RAM",
                 tag = "attach_option_gallery",
                 onClick = {
                     onDismiss()
@@ -128,9 +137,9 @@ fun AttachmentPickerSheet(
                 }
             )
             AttachmentOptionRow(
-                icon = Icons.Outlined.Description,
-                title = stringResource(R.string.attach_file),
-                subtitle = stringResource(R.string.attach_file_desc),
+                icon = Icons.Outlined.AttachFile,
+                title = "Files, docs, code & media",
+                subtitle = "Select multiple PDFs, text, audio, video, or binaries",
                 tag = "attach_option_file",
                 onClick = {
                     onDismiss()
@@ -189,20 +198,31 @@ private fun AttachmentOptionRow(
 @Composable
 fun AppSettingsSheet(
     settings: AppSettings,
+    updateState: UpdateUiState,
     notesCount: Int,
     onDismiss: () -> Unit,
     onSelectDefaultModel: (GeminiModelOption) -> Unit,
+    onSelectThinkingBudget: (ThinkingBudgetOption) -> Unit,
     onToggleSearchGrounding: (Boolean) -> Unit,
     onToggleStreaming: (Boolean) -> Unit,
     onToggleFollowUps: (Boolean) -> Unit,
+    onToggleAutoSpeakVoice: (Boolean) -> Unit,
     onSelectPersona: (PersonaPreset) -> Unit,
     onSaveCustomPrompt: (String) -> Unit,
+    onToggleAutoCheckUpdates: (Boolean) -> Unit,
+    onSaveGithubRepo: (String) -> Unit,
+    onCheckUpdates: (String) -> Unit,
+    onDownloadUpdate: (AppUpdateInfo) -> Unit,
+    onInstallUpdate: (String) -> Unit,
     onOpenNotes: () -> Unit,
     onClearHistoryClick: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var customDraft by remember(settings.customSystemInstruction) {
         mutableStateOf(settings.customSystemInstruction)
+    }
+    var repoDraft by remember(settings.githubRepo) {
+        mutableStateOf(settings.githubRepo)
     }
 
     ModalBottomSheet(
@@ -304,6 +324,32 @@ fun AppSettingsSheet(
 
             HorizontalDivider(color = GeminiDivider)
 
+            Text(
+                text = "Thinking budget (Think mode)",
+                style = MaterialTheme.typography.labelLarge,
+                color = GeminiTextSecondary
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ThinkingBudgetOption.entries.forEach { option ->
+                    val active = option == settings.thinkingBudget
+                    Surface(
+                        onClick = { onSelectThinkingBudget(option) },
+                        color = if (active) GeminiGlowBlue else GeminiChipBg,
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, if (active) GeminiPrimaryBlue else GeminiChipBorder)
+                    ) {
+                        Text(
+                            text = option.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (active) GeminiTextPrimary else GeminiTextSecondary,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = GeminiDivider)
+
             // Toggles
             SettingsSwitchRow(
                 title = stringResource(R.string.settings_search_grounding),
@@ -322,6 +368,12 @@ fun AppSettingsSheet(
                 subtitle = stringResource(R.string.settings_follow_ups_desc),
                 checked = settings.followUpsEnabled,
                 onCheckedChange = onToggleFollowUps
+            )
+            SettingsSwitchRow(
+                title = "Auto-speak in Voice mode",
+                subtitle = "Read replies aloud automatically using native TTS",
+                checked = settings.autoSpeakVoiceMode,
+                onCheckedChange = onToggleAutoSpeakVoice
             )
 
             HorizontalDivider(color = GeminiDivider)
@@ -382,6 +434,24 @@ fun AppSettingsSheet(
                 }
             }
 
+            HorizontalDivider(color = GeminiDivider)
+
+            // GitHub Releases Auto-Update section
+            AppUpdatesSection(
+                repoDraft = repoDraft,
+                autoCheckEnabled = settings.autoCheckUpdates,
+                updateState = updateState,
+                onRepoDraftChange = { repoDraft = it },
+                onToggleAutoCheck = onToggleAutoCheckUpdates,
+                onSaveRepo = { onSaveGithubRepo(repoDraft) },
+                onCheckNow = {
+                    onSaveGithubRepo(repoDraft)
+                    onCheckUpdates(repoDraft)
+                },
+                onDownload = onDownloadUpdate,
+                onInstall = onInstallUpdate
+            )
+
             // Low-RAM summary info
             Text(
                 text = "Memory mode: last 12 messages kept in active context • images compressed to ≤1024px",
@@ -411,7 +481,7 @@ fun AppSettingsSheet(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.StickyNote2,
+                            imageVector = Icons.AutoMirrored.Outlined.StickyNote2,
                             contentDescription = null,
                             tint = GeminiSoftBlue,
                             modifier = Modifier.size(20.dp)
@@ -677,4 +747,318 @@ fun ConfirmClearHistoryDialog(
             }
         }
     )
+}
+
+@Composable
+private fun AppUpdatesSection(
+    repoDraft: String,
+    autoCheckEnabled: Boolean,
+    updateState: UpdateUiState,
+    onRepoDraftChange: (String) -> Unit,
+    onToggleAutoCheck: (Boolean) -> Unit,
+    onSaveRepo: () -> Unit,
+    onCheckNow: () -> Unit,
+    onDownload: (AppUpdateInfo) -> Unit,
+    onInstall: (String) -> Unit
+) {
+    val commitSuffix = BuildConfig.GIT_COMMIT_SHA.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.SystemUpdate,
+                    contentDescription = null,
+                    tint = GeminiSoftBlue,
+                    modifier = Modifier.size(19.dp)
+                )
+                Text(
+                    text = stringResource(R.string.settings_updates_title),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = GeminiTextSecondary
+                )
+            }
+            Text(
+                text = "v${BuildConfig.VERSION_NAME}$commitSuffix",
+                style = MaterialTheme.typography.labelSmall,
+                color = GeminiTextTertiary
+            )
+        }
+
+        SettingsSwitchRow(
+            title = stringResource(R.string.settings_auto_update_check),
+            subtitle = stringResource(R.string.settings_auto_update_desc),
+            checked = autoCheckEnabled,
+            onCheckedChange = onToggleAutoCheck
+        )
+
+        OutlinedTextField(
+            value = repoDraft,
+            onValueChange = onRepoDraftChange,
+            label = { Text(stringResource(R.string.settings_repo_label)) },
+            placeholder = { Text("username/gemini-lite") },
+            singleLine = true,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = GeminiPrimaryBlue,
+                unfocusedBorderColor = GeminiChipBorder,
+                focusedTextColor = GeminiTextPrimary,
+                unfocusedTextColor = GeminiTextPrimary,
+                focusedLabelColor = GeminiSoftBlue,
+                unfocusedLabelColor = GeminiTextSecondary
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_github_repo_input")
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(
+                onClick = onSaveRepo,
+                border = BorderStroke(1.dp, GeminiChipBorder),
+                modifier = Modifier.testTag("settings_save_repo_button")
+            ) {
+                Text(stringResource(R.string.action_save), color = GeminiTextPrimary)
+            }
+            Button(
+                onClick = onCheckNow,
+                enabled = updateState !is UpdateUiState.Checking && updateState !is UpdateUiState.Downloading,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = GeminiSoftBlue,
+                    contentColor = GeminiBlack
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("settings_check_updates_button")
+            ) {
+                if (updateState is UpdateUiState.Checking) {
+                    CircularProgressIndicator(
+                        color = GeminiBlack,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
+                Text(stringResource(R.string.settings_check_updates))
+            }
+        }
+
+        when (updateState) {
+            UpdateUiState.Idle -> Unit
+            UpdateUiState.Checking -> {
+                Text(
+                    text = "Checking GitHub Releases…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = GeminiTextSecondary
+                )
+            }
+            is UpdateUiState.UpToDate -> {
+                val tail = updateState.latestTag?.let { " (latest: $it)" }.orEmpty()
+                Text(
+                    text = "You're up to date on v${updateState.currentVersion}$tail.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = GeminiSuccess
+                )
+            }
+            is UpdateUiState.UpdateAvailable -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(GeminiGlowBlue.copy(alpha = 0.35f))
+                        .border(1.dp, GeminiPrimaryBlue.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "New build: ${updateState.info.tagName}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = GeminiTextPrimary
+                        )
+                        val sizeText = if (updateState.info.apkSizeBytes > 0L) {
+                            ImageCompressor.formatBytes(updateState.info.apkSizeBytes)
+                        } else {
+                            "APK ready"
+                        }
+                        Text(
+                            text = sizeText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = GeminiTextSecondary
+                        )
+                    }
+                    Button(
+                        onClick = { onDownload(updateState.info) },
+                        colors = ButtonDefaults.buttonColors(containerColor = GeminiSoftBlue, contentColor = GeminiBlack)
+                    ) {
+                        Text(stringResource(R.string.action_download_update))
+                    }
+                }
+            }
+            is UpdateUiState.Downloading -> {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Downloading ${updateState.info.tagName}… ${(updateState.progress * 100).toInt()}%",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = GeminiSoftBlue
+                    )
+                    LinearProgressIndicator(
+                        progress = { updateState.progress.coerceIn(0f, 1f) },
+                        color = GeminiPrimaryBlue,
+                        trackColor = GeminiChipBg,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+            is UpdateUiState.ReadyToInstall -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "${updateState.info.tagName} ready to install",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = GeminiSuccess,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = { onInstall(updateState.apkPath) },
+                        colors = ButtonDefaults.buttonColors(containerColor = GeminiSoftBlue, contentColor = GeminiBlack)
+                    ) {
+                        Text(stringResource(R.string.action_install_update))
+                    }
+                }
+            }
+            is UpdateUiState.Error -> {
+                Text(
+                    text = updateState.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = GeminiErrorRed
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun AppUpdateAvailableDialog(
+    updateState: UpdateUiState,
+    onDismiss: () -> Unit,
+    onDownload: (AppUpdateInfo) -> Unit,
+    onInstall: (String) -> Unit
+) {
+    when (updateState) {
+        is UpdateUiState.UpdateAvailable -> {
+            val info = updateState.info
+            val sizeLabel = if (info.apkSizeBytes > 0L) ImageCompressor.formatBytes(info.apkSizeBytes) else "APK"
+            val commitLabel = info.commitSha?.let { " • commit $it" }.orEmpty()
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                containerColor = GeminiSurface,
+                titleContentColor = GeminiTextPrimary,
+                textContentColor = GeminiTextSecondary,
+                icon = {
+                    Icon(
+                        imageVector = Icons.Outlined.SystemUpdate,
+                        contentDescription = null,
+                        tint = GeminiSoftBlue
+                    )
+                },
+                title = { Text("Update available (${info.tagName})") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "${info.apkName} ($sizeLabel$commitLabel)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = GeminiSoftBlue
+                        )
+                        if (info.releaseNotes.isNotBlank()) {
+                            Text(
+                                text = info.releaseNotes.take(360),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = GeminiTextSecondary
+                            )
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.action_later), color = GeminiTextSecondary)
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { onDownload(info) },
+                        colors = ButtonDefaults.buttonColors(containerColor = GeminiSoftBlue, contentColor = GeminiBlack),
+                        modifier = Modifier.testTag("dialog_download_update_button")
+                    ) {
+                        Text(stringResource(R.string.action_download_update))
+                    }
+                }
+            )
+        }
+        is UpdateUiState.Downloading -> {
+            AlertDialog(
+                onDismissRequest = {},
+                containerColor = GeminiSurface,
+                titleContentColor = GeminiTextPrimary,
+                textContentColor = GeminiTextSecondary,
+                title = { Text("Downloading ${updateState.info.tagName}…") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        LinearProgressIndicator(
+                            progress = { updateState.progress.coerceIn(0f, 1f) },
+                            color = GeminiPrimaryBlue,
+                            trackColor = GeminiChipBg,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = "${(updateState.progress * 100).toInt()}% complete",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = GeminiTextSecondary
+                        )
+                    }
+                },
+                confirmButton = {}
+            )
+        }
+        is UpdateUiState.ReadyToInstall -> {
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                containerColor = GeminiSurface,
+                titleContentColor = GeminiTextPrimary,
+                textContentColor = GeminiTextSecondary,
+                title = { Text("Ready to install ${updateState.info.tagName}") },
+                text = {
+                    Text("The latest APK finished downloading. Tap Install to update Gemini Lite.")
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.action_later), color = GeminiTextSecondary)
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { onInstall(updateState.apkPath) },
+                        colors = ButtonDefaults.buttonColors(containerColor = GeminiSoftBlue, contentColor = GeminiBlack),
+                        modifier = Modifier.testTag("dialog_install_update_button")
+                    ) {
+                        Text(stringResource(R.string.action_install_update))
+                    }
+                }
+            )
+        }
+        else -> Unit
+    }
 }

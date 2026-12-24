@@ -17,7 +17,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,9 +39,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.DrawerValue
@@ -66,7 +70,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
@@ -82,12 +85,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.AppMode
+import com.example.data.model.CanvasDocument
 import com.example.data.model.GeminiModelOption
 import com.example.data.model.MessageRole
 import com.example.data.model.SuggestionChip
 import com.example.ui.components.AppSettingsSheet
-import com.example.ui.components.AttachmentPickerSheet
+import com.example.ui.components.AppUpdateAvailableDialog
 import com.example.ui.components.AssistantMessageItem
+import com.example.ui.components.AttachmentPickerSheet
+import com.example.ui.components.CanvasDraftSheet
 import com.example.ui.components.ChatHistoryDrawerSheet
 import com.example.ui.components.ConfirmClearHistoryDialog
 import com.example.ui.components.GeminiAtmosphereBox
@@ -100,14 +106,13 @@ import com.example.ui.theme.GeminiChipBg
 import com.example.ui.theme.GeminiChipBorder
 import com.example.ui.theme.GeminiErrorContainer
 import com.example.ui.theme.GeminiErrorRed
-import com.example.ui.theme.GeminiGlowBlue
 import com.example.ui.theme.GeminiPrimaryBlue
 import com.example.ui.theme.GeminiSoftBlue
 import com.example.ui.theme.GeminiSurface
 import com.example.ui.theme.GeminiTextPrimary
 import com.example.ui.theme.GeminiTextSecondary
-import com.example.ui.theme.GeminiTextTertiary
 import com.example.ui.viewmodel.ChatViewModel
+import com.example.ui.viewmodel.UpdateUiState
 import com.example.util.IntentActions
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -127,28 +132,31 @@ fun GeminiChatScreen(
     val threads by viewModel.filteredThreads.collectAsStateWithLifecycle()
     val messages by viewModel.messages.collectAsStateWithLifecycle()
     val notes by viewModel.notes.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val cameraDeniedMessage = stringResource(R.string.error_camera_denied)
+    val voiceUnavailableMessage = stringResource(R.string.error_voice_unavailable)
 
     var showModelMenu by remember { mutableStateOf(false) }
     var showAttachmentSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showNotesSheet by remember { mutableStateOf(false) }
     var showClearDialog by remember { mutableStateOf(false) }
+    var pendingExportDoc by remember { mutableStateOf<CanvasDocument?>(null) }
 
     val listState = rememberLazyListState()
 
-    // Close drawer with back button
     BackHandler(enabled = drawerState.isOpen) {
         scope.launch { drawerState.close() }
     }
 
-    // Photo Picker (zero broad storage permissions)
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) viewModel.attachImageUri(uri)
+    // Unlimited multi-select Photo Picker (zero broad storage permissions)
+    val multiPhotoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia()
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.attachMultipleUris(uris)
     }
 
-    // Camera capture preview (low-RAM bitmap compressed to <=1024px)
+    // Camera capture preview (compressed to <=1024px)
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicturePreview()
     ) { bitmap ->
@@ -161,18 +169,37 @@ fun GeminiChatScreen(
         if (granted) {
             cameraLauncher.launch(null)
         } else {
-            Toast.makeText(context, context.getString(R.string.error_camera_denied), Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, cameraDeniedMessage, Toast.LENGTH_SHORT).show()
         }
     }
 
-    // Text file picker
-    val filePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) viewModel.attachTextFileUri(uri)
+    // Unlimited multi-file document / code / audio / video / binary picker
+    val multiFilePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.attachMultipleUris(uris)
     }
 
-    // Native Android speech-to-text (zero local LLM voice model)
+    // Canvas export via Storage Access Framework
+    val exportDocLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/markdown")
+    ) { uri ->
+        val doc = pendingExportDoc
+        pendingExportDoc = null
+        if (uri != null && doc != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(doc.content.toByteArray(Charsets.UTF_8))
+                }
+            }.onSuccess {
+                Toast.makeText(context, "Exported ${doc.title}", Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                Toast.makeText(context, err.localizedMessage ?: "Export failed", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    // Lightweight native Android speech-to-text (auto-sends in Voice Turn mode)
     val speechLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -180,20 +207,21 @@ fun GeminiChatScreen(
             val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
             val spoken = matches?.firstOrNull()
             if (!spoken.isNullOrBlank()) {
-                viewModel.appendVoiceText(spoken)
+                viewModel.appendVoiceText(spoken, autoSendIfVoiceMode = true)
             }
         }
     }
 
-    // Auto-dismiss transient status notices
+    // Use short non-blocking Toast for transient status confirmations (no persistent banners!)
     LaunchedEffect(uiState.statusNotice) {
-        if (!uiState.statusNotice.isNullOrBlank()) {
-            delay(2800)
+        val notice = uiState.statusNotice
+        if (!notice.isNullOrBlank()) {
+            Toast.makeText(context, notice, Toast.LENGTH_SHORT).show()
+            delay(300)
             viewModel.clearStatusNotice()
         }
     }
 
-    // Keep scrolled near latest message while streaming
     val totalItemCount = messages.size + (if (uiState.streamingMessage != null) 1 else 0)
     LaunchedEffect(totalItemCount, uiState.streamingMessage?.text?.length) {
         if (totalItemCount > 0) {
@@ -228,7 +256,6 @@ fun GeminiChatScreen(
     ) {
         GeminiAtmosphereBox {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Sleek top bar matching the requested dark-mode Gemini layout
                 GeminiTopBar(
                     selectedModel = uiState.selectedModel,
                     showModelMenu = showModelMenu,
@@ -243,30 +270,6 @@ fun GeminiChatScreen(
                     onSettingsClick = { showSettingsSheet = true }
                 )
 
-                // Optional subtle status pill notice (e.g., "Image compressed • Using Neon Vision")
-                uiState.statusNotice?.let { notice ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 2.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Surface(
-                            color = GeminiGlowBlue.copy(alpha = 0.72f),
-                            shape = RoundedCornerShape(50),
-                            border = BorderStroke(1.dp, GeminiPrimaryBlue.copy(alpha = 0.4f))
-                        ) {
-                            Text(
-                                text = notice,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = GeminiSoftBlue,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                            )
-                        }
-                    }
-                }
-
-                // Main content area: Empty home greeting OR scrollable chat thread
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -274,8 +277,11 @@ fun GeminiChatScreen(
                 ) {
                     val isHomeEmpty = messages.isEmpty() && uiState.streamingMessage == null
                     if (isHomeEmpty) {
+                        val singleSuggestion = remember(uiState.mode) {
+                            viewModel.singleSuggestionForMode(uiState.mode)
+                        }
                         HomeEmptyState(
-                            suggestions = viewModel.homeSuggestions,
+                            suggestion = singleSuggestion,
                             onSuggestionClick = viewModel::sendSuggestion,
                             modifier = Modifier.fillMaxSize()
                         )
@@ -294,7 +300,10 @@ fun GeminiChatScreen(
                                 key = { _, msg -> msg.id }
                             ) { index, msg ->
                                 if (msg.role == MessageRole.USER) {
-                                    UserMessageBubble(message = msg)
+                                    UserMessageBubble(
+                                        message = msg,
+                                        onEditPrompt = viewModel::editUserPrompt
+                                    )
                                 } else {
                                     AssistantMessageItem(
                                         message = msg,
@@ -304,7 +313,10 @@ fun GeminiChatScreen(
                                         onShare = { IntentActions.shareText(context, msg.text) },
                                         onSpeakToggle = { viewModel.toggleSpeakMessage(msg) },
                                         onRegenerate = viewModel::regenerateLastResponse,
-                                        onFollowUpClick = viewModel::sendFollowUp
+                                        onFollowUpClick = viewModel::sendFollowUp,
+                                        onOpenCanvas = { viewModel.openCanvas(msg) },
+                                        onSaveImage = viewModel::saveGeneratedImageToGallery,
+                                        onShareImage = viewModel::shareGeneratedImage
                                     )
                                 }
                             }
@@ -319,7 +331,10 @@ fun GeminiChatScreen(
                                         onShare = {},
                                         onSpeakToggle = {},
                                         onRegenerate = {},
-                                        onFollowUpClick = {}
+                                        onFollowUpClick = {},
+                                        onOpenCanvas = {},
+                                        onSaveImage = {},
+                                        onShareImage = {}
                                     )
                                 }
                             }
@@ -327,7 +342,6 @@ fun GeminiChatScreen(
                     }
                 }
 
-                // Inline error banner with Retry action
                 uiState.inlineError?.let { errorText ->
                     InlineErrorBanner(
                         message = errorText,
@@ -338,13 +352,14 @@ fun GeminiChatScreen(
                     )
                 }
 
-                // Bottom dock: Chat/Task pill toggle + Ask Gemini pill input bar
                 GeminiBottomDock(
                     mode = uiState.mode,
+                    thinkingBudget = settings.thinkingBudget,
                     composerText = uiState.composerText,
                     attachments = uiState.attachments,
                     isGenerating = uiState.isGenerating,
                     onModeChange = viewModel::setMode,
+                    onThinkingBudgetChange = viewModel::setThinkingBudget,
                     onTextChange = viewModel::updateComposerText,
                     onAttachClick = { showAttachmentSheet = true },
                     onRemoveAttachment = viewModel::removeAttachment,
@@ -355,14 +370,17 @@ fun GeminiChatScreen(
                                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
                             )
                             putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
-                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to Gemini")
+                            putExtra(
+                                RecognizerIntent.EXTRA_PROMPT,
+                                if (uiState.mode == AppMode.VOICE) "Speak — sends automatically" else "Speak to Gemini"
+                            )
                         }
                         try {
                             speechLauncher.launch(intent)
                         } catch (_: ActivityNotFoundException) {
                             Toast.makeText(
                                 context,
-                                context.getString(R.string.error_voice_unavailable),
+                                voiceUnavailableMessage,
                                 Toast.LENGTH_SHORT
                             ).show()
                         }
@@ -381,7 +399,7 @@ fun GeminiChatScreen(
         AttachmentPickerSheet(
             onDismiss = { showAttachmentSheet = false },
             onPickImage = {
-                photoPickerLauncher.launch(
+                multiPhotoPickerLauncher.launch(
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                 )
             },
@@ -397,7 +415,7 @@ fun GeminiChatScreen(
                 }
             },
             onPickTextFile = {
-                filePickerLauncher.launch(arrayOf("text/*", "application/json", "application/xml"))
+                multiFilePickerLauncher.launch(arrayOf("*/*"))
             }
         )
     }
@@ -405,16 +423,52 @@ fun GeminiChatScreen(
     if (showSettingsSheet) {
         AppSettingsSheet(
             settings = settings,
+            updateState = updateState,
             notesCount = notes.size,
             onDismiss = { showSettingsSheet = false },
             onSelectDefaultModel = viewModel::selectModel,
+            onSelectThinkingBudget = viewModel::setThinkingBudget,
             onToggleSearchGrounding = viewModel::setSearchGrounding,
             onToggleStreaming = viewModel::setStreaming,
             onToggleFollowUps = viewModel::setFollowUps,
+            onToggleAutoSpeakVoice = viewModel::setAutoSpeakVoice,
             onSelectPersona = viewModel::setPersonaPreset,
             onSaveCustomPrompt = viewModel::setCustomPrompt,
+            onToggleAutoCheckUpdates = viewModel::setAutoCheckUpdates,
+            onSaveGithubRepo = viewModel::setGithubRepo,
+            onCheckUpdates = { repo -> viewModel.checkForAppUpdates(manual = true, repoOverride = repo) },
+            onDownloadUpdate = viewModel::downloadUpdate,
+            onInstallUpdate = viewModel::installDownloadedUpdate,
             onOpenNotes = { showNotesSheet = true },
             onClearHistoryClick = { showClearDialog = true }
+        )
+    }
+
+    if (!showSettingsSheet && (
+            updateState is UpdateUiState.UpdateAvailable ||
+                updateState is UpdateUiState.Downloading ||
+                updateState is UpdateUiState.ReadyToInstall
+            )
+    ) {
+        AppUpdateAvailableDialog(
+            updateState = updateState,
+            onDismiss = viewModel::dismissUpdatePrompt,
+            onDownload = viewModel::downloadUpdate,
+            onInstall = viewModel::installDownloadedUpdate
+        )
+    }
+
+    uiState.activeCanvas?.let { canvasDoc ->
+        CanvasDraftSheet(
+            document = canvasDoc,
+            onDismiss = viewModel::closeCanvas,
+            onCopy = { copyToClipboard(context, it) },
+            onShare = { title, content -> IntentActions.shareText(context, content, title) },
+            onExport = { doc ->
+                pendingExportDoc = doc
+                val safeName = doc.title.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "gemini_draft" }
+                exportDocLauncher.launch("$safeName.md")
+            }
         )
     }
 
@@ -462,7 +516,6 @@ private fun GeminiTopBar(
             .padding(horizontal = 6.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Left: Minimalist two-line hamburger menu (=)
         IconButton(
             onClick = onMenuClick,
             modifier = Modifier.testTag("top_menu_button")
@@ -472,10 +525,8 @@ private fun GeminiTopBar(
 
         Spacer(modifier = Modifier.width(4.dp))
 
-        // Center-Left: Gemini title + model selector dropdown right beside it
         Row(
-            modifier = Modifier
-                .weight(1f),
+            modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
@@ -565,7 +616,6 @@ private fun GeminiTopBar(
             }
         }
 
-        // Right: New Chat / Edit icon + circular profile avatar for App Settings
         IconButton(
             onClick = onNewChatClick,
             modifier = Modifier.testTag("top_new_chat_button")
@@ -599,14 +649,13 @@ private fun GeminiTopBar(
 
 @Composable
 private fun HomeEmptyState(
-    suggestions: List<SuggestionChip>,
+    suggestion: SuggestionChip,
     onSuggestionClick: (SuggestionChip) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val greeting = remember { timeBasedGreeting() }
     Column(
-        modifier = modifier
-            .padding(horizontal = 24.dp),
+        modifier = modifier.padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -625,42 +674,43 @@ private fun HomeEmptyState(
             color = GeminiTextSecondary,
             textAlign = TextAlign.Center
         )
-        Spacer(modifier = Modifier.height(28.dp))
+        Spacer(modifier = Modifier.height(26.dp))
 
-        // Subtle dark rounded pill quick-action suggestion chips
-        Column(
-            modifier = Modifier.widthIn(max = 360.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+        // Faithful Gemini empty state: single rounded suggestion pill
+        Surface(
+            onClick = { onSuggestionClick(suggestion) },
+            color = GeminiChipBg.copy(alpha = 0.88f),
+            shape = RoundedCornerShape(50),
+            border = BorderStroke(1.dp, GeminiChipBorder),
+            modifier = Modifier.testTag("home_suggestion_0")
         ) {
-            suggestions.take(3).forEachIndexed { idx, chip ->
-                Surface(
-                    onClick = { onSuggestionClick(chip) },
-                    color = GeminiChipBg.copy(alpha = 0.88f),
-                    shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.dp, GeminiChipBorder),
-                    modifier = Modifier.testTag("home_suggestion_$idx")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (chip.preferredMode == AppMode.TASK) Icons.Rounded.Bolt else Icons.Outlined.AutoAwesome,
-                            contentDescription = null,
-                            tint = GeminiSoftBlue,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = chip.title,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = GeminiTextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+            Row(
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val icon = when (suggestion.preferredMode) {
+                    AppMode.TASK -> Icons.Rounded.Bolt
+                    AppMode.THINK -> Icons.Outlined.Psychology
+                    AppMode.SEARCH -> Icons.Outlined.Public
+                    AppMode.IMAGE -> Icons.Outlined.Image
+                    AppMode.CANVAS -> Icons.Outlined.Description
+                    AppMode.VOICE -> Icons.Outlined.GraphicEq
+                    AppMode.CHAT -> Icons.Outlined.AutoAwesome
                 }
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = GeminiSoftBlue,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = suggestion.title,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = GeminiTextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

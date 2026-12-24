@@ -1,0 +1,130 @@
+name: Build & Publish APK to GitHub Releases
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    env:
+      APP_VERSION_CODE: ${{ github.run_number }}
+      APP_VERSION_NAME: 1.0.${{ github.run_number }}
+      GIT_COMMIT_SHA: ${{ github.sha }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Configure google-services.json if provided as secret
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ] && [ ! -f app/google-services.json ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > app/google-services.json
+            echo "Decoded app/google-services.json from secret."
+          fi
+
+      - name: Prepare signing keystore
+        id: signing
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+            echo "build_type=release" >> "$GITHUB_OUTPUT"
+            echo "Using release signing keystore."
+          else
+            if [ ! -f debug.keystore ]; then
+              keytool -genkeypair -v -keystore debug.keystore \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+            echo "build_type=debug" >> "$GITHUB_OUTPUT"
+            echo "Release secrets not configured; building signed debug APK so every commit still publishes."
+          fi
+
+      - name: Build APK
+        env:
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+        run: |
+          chmod +x gradlew || true
+          if [ "${{ steps.signing.outputs.build_type }}" = "release" ]; then
+            ./gradlew :app:assembleRelease --no-daemon \
+              -PGITHUB_REPO="${{ github.repository }}" \
+              -PAPP_VERSION_CODE="${APP_VERSION_CODE}" \
+              -PAPP_VERSION_NAME="${APP_VERSION_NAME}" \
+              -PGIT_COMMIT_SHA="${GIT_COMMIT_SHA}"
+            SRC_APK="app/build/outputs/apk/release/app-release.apk"
+          else
+            ./gradlew :app:assembleDebug --no-daemon \
+              -PGITHUB_REPO="${{ github.repository }}" \
+              -PAPP_VERSION_CODE="${APP_VERSION_CODE}" \
+              -PAPP_VERSION_NAME="${APP_VERSION_NAME}" \
+              -PGIT_COMMIT_SHA="${GIT_COMMIT_SHA}"
+            SRC_APK="app/build/outputs/apk/debug/app-debug.apk"
+          fi
+
+          mkdir -p dist
+          cp "$SRC_APK" "dist/gemini-lite-v${APP_VERSION_NAME}.apk"
+
+      - name: Generate release notes
+        id: notes
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          COMMIT_MSG="$(git log -1 --pretty=%B)"
+          {
+            echo "### Gemini Lite v${APP_VERSION_NAME}"
+            echo ""
+            echo "- **Build type:** \`${{ steps.signing.outputs.build_type }}\`"
+            echo "- **Version code:** \`${APP_VERSION_CODE}\`"
+            echo "- **Commit:** \`${SHORT_SHA}\`"
+            echo ""
+            echo "#### Commit notes"
+            echo "$COMMIT_MSG"
+          } > release_notes.md
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gemini-lite-v${{ env.APP_VERSION_NAME }}
+          path: dist/gemini-lite-v${{ env.APP_VERSION_NAME }}.apk
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.APP_VERSION_NAME }}
+          name: Gemini Lite v${{ env.APP_VERSION_NAME }} (${{ steps.signing.outputs.build_type }})
+          body_path: release_notes.md
+          make_latest: "true"
+          files: dist/gemini-lite-v${{ env.APP_VERSION_NAME }}.apk
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f my-upload-key.jks

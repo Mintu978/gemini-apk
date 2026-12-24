@@ -6,11 +6,13 @@ import com.example.data.local.ChatThreadEntity
 import com.example.data.local.NoteDao
 import com.example.data.local.NoteEntity
 import com.example.data.model.AppMode
+import com.example.data.model.AttachmentType
 import com.example.data.model.ChatMessageUi
 import com.example.data.model.ChatThreadSummary
 import com.example.data.model.GroundingSource
 import com.example.data.model.LocalNoteUi
 import com.example.data.model.MessageRole
+import com.example.data.model.SavedAttachmentMeta
 import com.example.data.model.ToolExecutionLog
 import com.example.util.ImageCompressor
 import kotlinx.coroutines.flow.Flow
@@ -37,20 +39,15 @@ class ChatRepository(
         }
 
     val allNotes: Flow<List<LocalNoteUi>> =
-        noteDao.observeAllNotes().map { list ->
-            list.map { it.toUi() }
-        }
+        noteDao.observeAllNotes().map { list -> list.map { it.toUi() } }
 
     fun observeMessages(threadId: Long): Flow<List<ChatMessageUi>> =
-        chatDao.observeMessagesForThread(threadId).map { list ->
-            list.map { it.toUi() }
-        }
+        chatDao.observeMessagesForThread(threadId).map { list -> list.map { it.toUi() } }
 
     suspend fun createThread(firstMessage: String, mode: AppMode, modelId: String): Long {
-        val cleanTitle = buildThreadTitle(firstMessage)
         return chatDao.insertThread(
             ChatThreadEntity(
-                title = cleanTitle,
+                title = buildThreadTitle(firstMessage),
                 lastMode = mode.name,
                 modelId = modelId,
                 updatedAt = System.currentTimeMillis()
@@ -66,12 +63,12 @@ class ChatRepository(
         text: String,
         mode: AppMode,
         modelId: String,
-        imagePath: String? = null,
-        attachmentName: String? = null,
-        attachmentText: String? = null
+        attachments: List<SavedAttachmentMeta> = emptyList()
     ): Long {
         val now = System.currentTimeMillis()
         chatDao.touchThread(threadId, now, mode.name, modelId)
+        val firstImage = attachments.firstOrNull { it.type == AttachmentType.IMAGE }?.filePath
+        val firstText = attachments.firstOrNull { it.type == AttachmentType.TEXT_FILE }
         return chatDao.insertMessage(
             ChatMessageEntity(
                 threadId = threadId,
@@ -79,9 +76,10 @@ class ChatRepository(
                 text = text,
                 modelId = modelId,
                 mode = mode.name,
-                imagePath = imagePath,
-                attachmentName = attachmentName,
-                attachmentText = attachmentText,
+                imagePath = firstImage,
+                attachmentName = firstText?.displayName,
+                attachmentText = firstText?.textSnippet,
+                attachmentsJson = encodeAttachments(attachments),
                 createdAt = now
             )
         )
@@ -90,12 +88,15 @@ class ChatRepository(
     suspend fun saveModelMessage(
         threadId: Long,
         text: String,
+        thoughtText: String? = null,
         mode: AppMode,
         modelId: String,
         modelBadge: String?,
+        generatedImagePath: String? = null,
         toolLogs: List<ToolExecutionLog> = emptyList(),
         sources: List<GroundingSource> = emptyList(),
         followUps: List<String> = emptyList(),
+        canvasTitle: String? = null,
         isError: Boolean = false
     ): Long {
         val now = System.currentTimeMillis()
@@ -105,12 +106,15 @@ class ChatRepository(
                 threadId = threadId,
                 role = MessageRole.MODEL.name,
                 text = text,
+                thoughtText = thoughtText,
                 modelId = modelId,
                 modelBadge = modelBadge,
                 mode = mode.name,
+                generatedImagePath = generatedImagePath,
                 toolLogsJson = encodeToolLogs(toolLogs),
                 sourcesJson = encodeSources(sources),
                 followUpsJson = encodeStringList(followUps),
+                canvasTitle = canvasTitle,
                 isError = isError,
                 createdAt = now
             )
@@ -122,14 +126,20 @@ class ChatRepository(
     }
 
     suspend fun deleteThread(threadId: Long) {
-        val paths = chatDao.getImagePathsForThread(threadId)
-        paths.forEach { ImageCompressor.deleteAttachmentFile(it) }
+        chatDao.getImagePathsForThread(threadId).forEach { ImageCompressor.deleteAttachmentFile(it) }
+        chatDao.getGeneratedPathsForThread(threadId).forEach { ImageCompressor.deleteAttachmentFile(it) }
+        chatDao.getAttachmentsJsonForThread(threadId).forEach { raw ->
+            decodeAttachments(raw).forEach { ImageCompressor.deleteAttachmentFile(it.filePath) }
+        }
         chatDao.deleteThreadById(threadId)
     }
 
     suspend fun clearAllThreads() {
-        val paths = chatDao.getAllImagePaths()
-        paths.forEach { ImageCompressor.deleteAttachmentFile(it) }
+        chatDao.getAllImagePaths().forEach { ImageCompressor.deleteAttachmentFile(it) }
+        chatDao.getAllGeneratedPaths().forEach { ImageCompressor.deleteAttachmentFile(it) }
+        chatDao.getAllAttachmentsJson().forEach { raw ->
+            decodeAttachments(raw).forEach { ImageCompressor.deleteAttachmentFile(it.filePath) }
+        }
         chatDao.deleteAllThreads()
     }
 
@@ -165,25 +175,55 @@ class ChatRepository(
         threadId = threadId,
         role = if (role == MessageRole.USER.name) MessageRole.USER else MessageRole.MODEL,
         text = text,
+        thoughtText = thoughtText,
         modelId = modelId,
         modelBadge = modelBadge,
         mode = runCatching { AppMode.valueOf(mode) }.getOrDefault(AppMode.CHAT),
         imagePath = imagePath,
+        generatedImagePath = generatedImagePath,
         attachmentName = attachmentName,
         attachmentText = attachmentText,
+        attachments = decodeAttachments(attachmentsJson),
         toolLogs = decodeToolLogs(toolLogsJson),
         sources = decodeSources(sourcesJson),
         followUps = decodeStringList(followUpsJson),
+        canvasTitle = canvasTitle,
         isError = isError,
         createdAt = createdAt
     )
 
-    private fun NoteEntity.toUi(): LocalNoteUi = LocalNoteUi(
-        id = id,
-        title = title,
-        content = content,
-        updatedAt = updatedAt
-    )
+    private fun NoteEntity.toUi(): LocalNoteUi = LocalNoteUi(id = id, title = title, content = content, updatedAt = updatedAt)
+
+    private fun encodeAttachments(items: List<SavedAttachmentMeta>): String {
+        val arr = JSONArray()
+        items.forEach { a ->
+            arr.put(
+                JSONObject()
+                    .put("displayName", a.displayName)
+                    .put("type", a.type.name)
+                    .put("mimeType", a.mimeType)
+                    .put("sizeBytes", a.sizeBytes)
+                    .put("filePath", a.filePath ?: "")
+                    .put("textSnippet", a.textSnippet?.take(2000) ?: "")
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodeAttachments(raw: String): List<SavedAttachmentMeta> = runCatching {
+        val arr = JSONArray(raw)
+        (0 until arr.length()).map { i ->
+            val obj = arr.getJSONObject(i)
+            SavedAttachmentMeta(
+                displayName = obj.optString("displayName"),
+                type = runCatching { AttachmentType.valueOf(obj.optString("type")) }.getOrDefault(AttachmentType.TEXT_FILE),
+                mimeType = obj.optString("mimeType", "application/octet-stream"),
+                sizeBytes = obj.optLong("sizeBytes", 0L),
+                filePath = obj.optString("filePath").takeIf { it.isNotBlank() },
+                textSnippet = obj.optString("textSnippet").takeIf { it.isNotBlank() }
+            )
+        }
+    }.getOrDefault(emptyList())
 
     private fun encodeToolLogs(logs: List<ToolExecutionLog>): String {
         val arr = JSONArray()
@@ -214,9 +254,7 @@ class ChatRepository(
 
     private fun encodeSources(sources: List<GroundingSource>): String {
         val arr = JSONArray()
-        sources.forEach { s ->
-            arr.put(JSONObject().put("title", s.title).put("url", s.url))
-        }
+        sources.forEach { s -> arr.put(JSONObject().put("title", s.title).put("url", s.url)) }
         return arr.toString()
     }
 

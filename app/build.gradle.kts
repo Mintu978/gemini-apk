@@ -13,11 +13,26 @@ android {
   compileSdk { version = release(37) { minorApiLevel = 0 } }
 
   defaultConfig {
+    val ciVersionCode = (project.findProperty("APP_VERSION_CODE") as? String)?.toIntOrNull() ?: 1
+    val ciVersionName = (project.findProperty("APP_VERSION_NAME") as? String)?.takeIf { it.isNotBlank() } ?: "1.0.0"
+    val ciGithubRepo = ((project.findProperty("GITHUB_REPO") as? String) ?: "")
+      .trim()
+      .replace("\\", "\\\\")
+      .replace("\"", "\\\"")
+    val ciCommitSha = ((project.findProperty("GIT_COMMIT_SHA") as? String) ?: "")
+      .trim()
+      .take(7)
+      .replace("\\", "\\\\")
+      .replace("\"", "\\\"")
+
     applicationId = "com.aistudio.geminilite.kxrqvn"
     minSdk = 24
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = ciVersionCode
+    versionName = ciVersionName
+
+    buildConfigField("String", "GITHUB_REPO", "\"$ciGithubRepo\"")
+    buildConfigField("String", "GIT_COMMIT_SHA", "\"$ciCommitSha\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

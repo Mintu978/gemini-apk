@@ -3,14 +3,15 @@ package com.example.util
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.provider.AlarmClock
+import androidx.core.net.toUri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.InetAddress
 import java.net.URI
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 object IntentActions {
@@ -38,7 +39,7 @@ object IntentActions {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return launchSafe(context, intent) {
-            val formatted = "%02d:%02d".format(safeHour, safeMinute)
+            val formatted = String.format(Locale.US, "%02d:%02d", safeHour, safeMinute)
             "Opened Clock to set alarm for $formatted (${label.ifBlank { "Gemini reminder" }})."
         }
     }
@@ -48,7 +49,7 @@ object IntentActions {
         if (sanitized.isBlank()) {
             return Result.failure(IllegalArgumentException("Phone number is empty or invalid."))
         }
-        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$sanitized")).apply {
+        val intent = Intent(Intent.ACTION_DIAL, "tel:$sanitized".toUri()).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return launchSafe(context, intent) { "Opened dialer for $sanitized." }
@@ -57,7 +58,7 @@ object IntentActions {
     fun openUrl(context: Context, rawUrl: String): Result<String> {
         val normalized = normalizePublicUrl(rawUrl)
             ?: return Result.failure(IllegalArgumentException("Only valid http:// or https:// URLs are supported."))
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(normalized)).apply {
+        val intent = Intent(Intent.ACTION_VIEW, normalized.toUri()).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return launchSafe(context, intent) { "Opened $normalized in browser." }

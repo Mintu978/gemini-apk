@@ -38,17 +38,26 @@ interface ChatDao {
     @Query("SELECT imagePath FROM chat_messages WHERE threadId = :threadId AND imagePath IS NOT NULL")
     suspend fun getImagePathsForThread(threadId: Long): List<String>
 
+    @Query("SELECT generatedImagePath FROM chat_messages WHERE threadId = :threadId AND generatedImagePath IS NOT NULL")
+    suspend fun getGeneratedPathsForThread(threadId: Long): List<String>
+
+    @Query("SELECT attachmentsJson FROM chat_messages WHERE threadId = :threadId")
+    suspend fun getAttachmentsJsonForThread(threadId: Long): List<String>
+
     @Query("SELECT imagePath FROM chat_messages WHERE imagePath IS NOT NULL")
     suspend fun getAllImagePaths(): List<String>
+
+    @Query("SELECT generatedImagePath FROM chat_messages WHERE generatedImagePath IS NOT NULL")
+    suspend fun getAllGeneratedPaths(): List<String>
+
+    @Query("SELECT attachmentsJson FROM chat_messages")
+    suspend fun getAllAttachmentsJson(): List<String>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertThread(thread: ChatThreadEntity): Long
 
     @Query("UPDATE chat_threads SET updatedAt = :updatedAt, lastMode = :mode, modelId = :modelId WHERE id = :threadId")
     suspend fun touchThread(threadId: Long, updatedAt: Long, mode: String, modelId: String)
-
-    @Query("UPDATE chat_threads SET title = :title WHERE id = :threadId")
-    suspend fun updateThreadTitle(threadId: Long, title: String)
 
     @Query("DELETE FROM chat_threads WHERE id = :threadId")
     suspend fun deleteThreadById(threadId: Long)
