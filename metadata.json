@@ -1,0 +1,6 @@
+{
+  "name": "Gemini Lite",
+  "description": "Lightweight dark-mode Gemini assistant with streaming Chat, Markdown, image vision, Search Grounding, high thinking, and local Task agent actions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
