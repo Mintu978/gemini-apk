@@ -17,6 +17,7 @@ import com.example.data.repository.ChatRepository
 import com.example.util.ImageCompressor
 import com.example.util.IntentActions
 import com.example.util.TextSanitizer
+import com.example.util.ensureFirebaseInitialized
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -99,6 +100,9 @@ class GeminiRepository(
     }
 
     private val followUpModel by lazy {
+        check(ensureFirebaseInitialized(context)) {
+            "Firebase is not configured in this APK build (missing app/google-services.json)."
+        }
         Firebase.ai.generativeModel(
             modelName = GeminiModelOption.FLASH_LITE.id,
             generationConfig = generationConfig {
@@ -211,6 +215,9 @@ class GeminiRepository(
             thinkingConfig = thinkingConfig {
                 thinkingLevel = level
             }
+        }
+        check(ensureFirebaseInitialized(context)) {
+            "Firebase is not configured in this APK build (missing app/google-services.json)."
         }
         return Firebase.ai.generativeModel(
             modelName = option.id,

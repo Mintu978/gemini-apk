@@ -860,6 +860,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
         val combined = listOfNotNull(raw.takeIf { it.isNotBlank() }, causeMsg).joinToString(" — ")
         val lower = combined.lowercase()
         return when {
+            "default firebaseapp is not initialized" in lower || "missing app/google-services.json" in lower ->
+                "Firebase is not configured in this APK build (missing app/google-services.json). Add GOOGLE_SERVICES_JSON_BASE64 in GitHub Actions secrets or commit app/google-services.json, then rebuild."
             "429" in lower || "quota" in lower || "rate limit" in lower ->
                 "Rate limit or quota reached. Wait a moment or switch to Flash Lite."
             "app check" in lower || "403" in lower ->

@@ -37,14 +37,43 @@ jobs:
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Configure google-services.json if provided as secret
+      - name: Configure and validate google-services.json
         env:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
-          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ] && [ ! -f app/google-services.json ]; then
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
             echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > app/google-services.json
-            echo "Decoded app/google-services.json from secret."
+            echo "Decoded app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret."
           fi
+
+          if [ ! -f app/google-services.json ]; then
+            echo "::error::Missing app/google-services.json! Commit app/google-services.json or add the GOOGLE_SERVICES_JSON_BASE64 repository secret so Firebase initializes at runtime."
+            exit 1
+          fi
+
+          python3 - <<'PY'
+          import json, sys
+          target_pkg = "com.aistudio.geminilite.kxrqvn"
+          with open("app/google-services.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          project_id = (data.get("project_info") or {}).get("project_id", "").strip()
+          if not project_id or project_id == "remixed-project-id":
+              sys.exit(f"Invalid project_id in app/google-services.json: {project_id!r}")
+          clients = data.get("client") or []
+          matched = [
+              c for c in clients
+              if ((c.get("client_info") or {}).get("android_client_info") or {}).get("package_name") == target_pkg
+          ]
+          if not matched:
+              sys.exit(f"app/google-services.json does not contain package_name {target_pkg!r}")
+          client = matched[0]
+          app_id = (client.get("client_info") or {}).get("mobilesdk_app_id", "").strip()
+          api_keys = client.get("api_key") or []
+          api_key = (api_keys[0].get("current_key", "") if api_keys else "").strip()
+          if not app_id or not api_key:
+              sys.exit("app/google-services.json is missing mobilesdk_app_id or api_key.current_key")
+          print(f"Validated app/google-services.json for {target_pkg} (project_id={project_id}).")
+          PY
 
       - name: Prepare signing keystore
         id: signing
@@ -93,6 +122,19 @@ jobs:
 
           mkdir -p dist
           cp "$SRC_APK" "dist/gemini-lite-v${APP_VERSION_NAME}.apk"
+
+      - name: Verify Firebase config is embedded in APK
+        run: |
+          python3 - <<'PY'
+          import os, sys, zipfile
+          apk_path = f"dist/gemini-lite-v{os.environ['APP_VERSION_NAME']}.apk"
+          with zipfile.ZipFile(apk_path, "r") as z:
+              arsc = z.read("resources.arsc")
+          missing = [name for name in ("google_app_id", "google_api_key", "project_id") if name.encode() not in arsc]
+          if missing:
+              sys.exit(f"Built APK is missing embedded Firebase resources: {missing}")
+          print(f"Verified Firebase resources are embedded in {apk_path}.")
+          PY
 
       - name: Generate release notes
         id: notes

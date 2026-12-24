@@ -18,10 +18,26 @@ private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
+fun ensureFirebaseInitialized(context: Context): Boolean {
+    val appContext = context.applicationContext ?: context
+    if (FirebaseApp.getApps(appContext).isNotEmpty()) return true
+    val initialized = FirebaseApp.initializeApp(appContext)
+    if (initialized == null) {
+        Log.e(
+            TAG,
+            "FirebaseApp could not initialize because google-services resources " +
+                "(google_app_id / project_id / google_api_key) are missing from this APK. " +
+                "Ensure app/google-services.json is present (or GOOGLE_SERVICES_JSON_BASE64 is set in GitHub Actions)."
+        )
+        return false
+    }
+    return true
+}
+
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
-        if (FirebaseApp.getApps(context).isEmpty()) {
-            FirebaseApp.initializeApp(context)
+        if (!ensureFirebaseInitialized(context)) {
+            return
         }
 
         if (BuildConfig.DEBUG) {
