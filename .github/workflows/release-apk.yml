@@ -111,6 +111,7 @@ jobs:
         id: signing
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
@@ -119,7 +120,11 @@ jobs:
             echo "build_type=release" >> "$GITHUB_OUTPUT"
             echo "Using release signing keystore."
           else
-            if [ ! -f debug.keystore ]; then
+            if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+              printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > debug.keystore
+              echo "Decoded debug.keystore from DEBUG_KEYSTORE_BASE64 secret."
+            elif [ ! -f debug.keystore ]; then
+              echo "::warning::Generating ephemeral debug.keystore because neither RELEASE_KEYSTORE_BASE64 nor DEBUG_KEYSTORE_BASE64 is set. Add one so SHA-1 stays consistent and in-place updates work."
               keytool -genkeypair -v -keystore debug.keystore \
                 -storepass android -alias androiddebugkey -keypass android \
                 -keyalg RSA -keysize 2048 -validity 10000 \
@@ -165,6 +170,15 @@ jobs:
           missing = [name for name in ("google_app_id", "google_api_key", "project_id") if name.encode() not in arsc]
           if missing:
               sys.exit(f"Built APK is missing embedded Firebase resources: {missing}")
+          if b"recaptcha_site_key" not in arsc:
+              msg = "recaptcha_site_key is missing from the APK; real-device App Check attestation will fail with HTTP 403 unless app/src/main/res/values/firebase_applet_config.xml is committed."
+              print(f"::warning::{msg}", file=sys.stderr)
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as sf:
+                      sf.write(f"### Warning: Missing reCAPTCHA App Check key\n\n{msg}\n\n")
+          else:
+              print("Verified recaptcha_site_key is embedded in APK.")
           print(f"Verified Firebase resources are embedded in {apk_path}.")
           PY
 

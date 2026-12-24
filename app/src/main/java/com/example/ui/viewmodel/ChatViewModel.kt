@@ -865,7 +865,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
             "429" in lower || "quota" in lower || "rate limit" in lower ->
                 "Rate limit or quota reached. Wait a moment or switch to Flash Lite."
             "app check" in lower || "403" in lower ->
-                "App Check attestation error (403). Please reopen the app or check Firebase AI Logic setup."
+                if (combined.isNotBlank()) {
+                    "App Check / API access error (403): $combined"
+                } else {
+                    "App Check attestation error (403). Please reopen the app or check Firebase AI Logic setup."
+                }
             "unknownhost" in lower || "unable to resolve host" in lower || "network" in lower ->
                 "Unable to reach Gemini. Check your internet connection."
             "not supported" in lower || "unsupported" in lower || "400" in lower ->
