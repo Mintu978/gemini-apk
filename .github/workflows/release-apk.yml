@@ -161,6 +161,7 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          GRADLE_ACTIONS_SKIP_BUILD_RESULT_CAPTURE: "true"
         run: |
           chmod +x gradlew || true
           if [ "${{ steps.signing.outputs.build_type }}" = "release" ]; then
@@ -213,6 +214,15 @@ jobs:
             echo "$COMMIT_MSG"
           } > release_notes.md
 
+      - name: Upload downloadable APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: gemini-lite-v${{ env.APP_VERSION_NAME }}
+          path: dist/gemini-lite-v${{ env.APP_VERSION_NAME }}.apk
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:
@@ -221,6 +231,20 @@ jobs:
           body_path: release_notes.md
           make_latest: "true"
           files: dist/gemini-lite-v${{ env.APP_VERSION_NAME }}.apk
+
+      - name: Add download link to summary
+        run: |
+          TAG="v${APP_VERSION_NAME}"
+          APK_NAME="gemini-lite-v${APP_VERSION_NAME}.apk"
+          DIRECT_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${APK_NAME}"
+          RELEASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+          {
+            echo "### Download Gemini Lite ${TAG}"
+            echo ""
+            echo "- **[Download APK (${APK_NAME})](${DIRECT_URL})**"
+            echo "- [View GitHub Release](${RELEASE_URL})"
+            echo "- Or download from **Artifacts** above."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clean up temporary keystore
         if: always()

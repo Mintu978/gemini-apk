@@ -59,6 +59,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -74,6 +75,7 @@ import com.example.data.model.PersonaPreset
 import com.example.data.model.ThinkingBudgetOption
 import com.example.ui.viewmodel.UpdateUiState
 import com.example.util.ImageCompressor
+import com.example.util.IntentActions
 import com.example.ui.theme.GeminiBlack
 import com.example.ui.theme.GeminiChipBg
 import com.example.ui.theme.GeminiChipBorder
@@ -907,38 +909,50 @@ private fun AppUpdatesSection(
                 )
             }
             is UpdateUiState.UpdateAvailable -> {
-                Row(
+                val context = LocalContext.current
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(GeminiGlowBlue.copy(alpha = 0.35f))
                         .border(1.dp, GeminiPrimaryBlue.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
                         .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "New build: ${updateState.info.tagName}",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = GeminiTextPrimary
-                        )
-                        val sizeText = if (updateState.info.apkSizeBytes > 0L) {
-                            ImageCompressor.formatBytes(updateState.info.apkSizeBytes)
-                        } else {
-                            "APK ready"
-                        }
-                        Text(
-                            text = sizeText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = GeminiTextSecondary
-                        )
-                    }
-                    Button(
-                        onClick = { onDownload(updateState.info) },
-                        colors = ButtonDefaults.buttonColors(containerColor = GeminiSoftBlue, contentColor = GeminiBlack)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(stringResource(R.string.action_download_update))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "New build: ${updateState.info.tagName}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = GeminiTextPrimary
+                            )
+                            val sizeText = if (updateState.info.apkSizeBytes > 0L) {
+                                ImageCompressor.formatBytes(updateState.info.apkSizeBytes)
+                            } else {
+                                "APK ready"
+                            }
+                            Text(
+                                text = sizeText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = GeminiTextSecondary
+                            )
+                        }
+                        Button(
+                            onClick = { onDownload(updateState.info) },
+                            colors = ButtonDefaults.buttonColors(containerColor = GeminiSoftBlue, contentColor = GeminiBlack)
+                        ) {
+                            Text(stringResource(R.string.action_download_update))
+                        }
+                    }
+                    TextButton(
+                        onClick = { IntentActions.openUrl(context, updateState.info.downloadUrl) },
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Text("Download in browser", color = GeminiSoftBlue)
                     }
                 }
             }
@@ -1014,6 +1028,7 @@ fun AppUpdateAvailableDialog(
                 },
                 title = { Text("Update available (${info.tagName})") },
                 text = {
+                    val context = LocalContext.current
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = "${info.apkName} ($sizeLabel$commitLabel)",
@@ -1026,6 +1041,12 @@ fun AppUpdateAvailableDialog(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = GeminiTextSecondary
                             )
+                        }
+                        TextButton(
+                            onClick = { IntentActions.openUrl(context, info.downloadUrl) },
+                            modifier = Modifier.testTag("dialog_download_browser_button")
+                        ) {
+                            Text("Open APK link in browser", color = GeminiSoftBlue)
                         }
                     }
                 },
@@ -1078,6 +1099,7 @@ fun AppUpdateAvailableDialog(
                 textContentColor = GeminiTextSecondary,
                 title = { Text("Ready to install ${updateState.info.tagName}") },
                 text = {
+                    val context = LocalContext.current
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("The latest APK finished downloading. Tap Install to update Gemini Lite.")
                         Text(
@@ -1085,6 +1107,11 @@ fun AppUpdateAvailableDialog(
                             style = MaterialTheme.typography.bodySmall,
                             color = GeminiTextTertiary
                         )
+                        TextButton(
+                            onClick = { IntentActions.openUrl(context, updateState.info.downloadUrl) }
+                        ) {
+                            Text("Open APK link in browser", color = GeminiSoftBlue)
+                        }
                     }
                 },
                 dismissButton = {
