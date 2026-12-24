@@ -5,7 +5,6 @@ enum class AppMode(val label: String, val shortHint: String) {
     TASK("Task", "Ask Gemini to run a task…"),
     THINK("Think", "Ask a complex reasoning question…"),
     SEARCH("Search", "Search the live web with Gemini…"),
-    IMAGE("Image", "Describe an image to create or edit…"),
     CANVAS("Canvas", "Draft code, docs, or structured plans…"),
     VOICE("Voice", "Tap mic for a hands-free turn…")
 }
@@ -13,7 +12,7 @@ enum class AppMode(val label: String, val shortHint: String) {
 enum class ThinkingBudgetOption(val label: String, val description: String) {
     LOW("Low", "Quick reasoning"),
     MEDIUM("Medium", "Balanced depth"),
-    HIGH("High", "Deep Carbon thinking")
+    HIGH("High", "Deep reasoning")
 }
 
 enum class GeminiModelOption(
@@ -24,16 +23,17 @@ enum class GeminiModelOption(
     val badge: String,
     val supportsGoogleSearch: Boolean = false,
     val isHighThinking: Boolean = false,
-    val isVisionSpecialist: Boolean = false,
-    val isImageGenerator: Boolean = false
+    val isVisionSpecialist: Boolean = false
 ) {
-    HELIUM(
-        id = "gemini-helium",
-        displayName = "Gemini Helium",
-        shortName = "Helium",
-        subtitle = "Balanced chat & live web search",
-        badge = "Web",
-        supportsGoogleSearch = true
+    HYDROGEN(
+        id = "gemini-4-hydrogen",
+        displayName = "Gemini 4 Hydrogen",
+        shortName = "Hydrogen",
+        subtitle = "Default balanced chat, vision & web search",
+        badge = "Default",
+        supportsGoogleSearch = true,
+        isHighThinking = true,
+        isVisionSpecialist = true
     ),
     FLASH_LITE(
         id = "gemini-3.5-flash-lite",
@@ -42,57 +42,57 @@ enum class GeminiModelOption(
         subtitle = "Ultra-fast, lowest latency replies",
         badge = "Fast"
     ),
-    NEON(
-        id = "gemini-4-neon",
-        displayName = "Gemini 4 Neon",
-        shortName = "Neon",
-        subtitle = "Complex interactive & image vision",
-        badge = "Vision",
+    FLASH_38(
+        id = "gemini-3.8-flash",
+        displayName = "Gemini 3.8 Flash",
+        shortName = "3.8 Flash",
+        subtitle = "General-use multimodal alternative",
+        badge = "Flash",
         isVisionSpecialist = true
-    ),
-    CARBON(
-        id = "gemini-4-carbon",
-        displayName = "Gemini 4 Carbon",
-        shortName = "Carbon",
-        subtitle = "Deep reasoning with high thinking",
-        badge = "Think",
-        isHighThinking = true
-    ),
-    IMAGE_NANO(
-        id = "gemini-nano-banana-2.1",
-        displayName = "Nano Banana 2.1",
-        shortName = "Image",
-        subtitle = "Fast image generation & editing",
-        badge = "Media",
-        isImageGenerator = true
     );
 
     companion object {
-        fun fromId(id: String?): GeminiModelOption =
-            entries.firstOrNull { it.id == id } ?: HELIUM
+        fun fromId(id: String?): GeminiModelOption = when (id) {
+            "gemini-helium", "gemini-4-neon", "gemini-4-carbon" -> HYDROGEN
+            else -> entries.firstOrNull { it.id == id } ?: HYDROGEN
+        }
     }
 }
+
+private const val STRICT_RESPONSE_FORMAT_RULES = """Strict formatting and writing style rules (always follow, regardless of length):
+- Never use emojis, emoticons, or decorative Unicode pictographs anywhere (none in headings, lists, tables, punchlines, code comments, or sign-offs).
+- Always reply in the exact language the user writes in (for example, reply naturally in Amharic when asked in Amharic).
+- Match the natural, crisp Google Gemini app writing style:
+  1. For casual greetings, short chats, or jokes: reply directly and naturally in 1–4 short conversational lines with clean paragraph breaks—do NOT force giant headings or corporate templates onto simple messages.
+  2. For factual, historical, or multi-part answers: open with a single concise lead-in sentence (bolding the key topic or date when helpful), then organize details using crisp bullet points with **bold lead-in titles** (e.g., **1968 – The *Earthrise* Photo:** ...) and natural *italics* for work/event names.
+  3. For technical, coding, comparison, or long-form prompts: use clean Markdown headings (## and ###), numbered steps, properly aligned GitHub-flavored Markdown tables, blockquotes (> ) for key caveats, and fenced code blocks with explicit language tags (kotlin, python, bash, json, sql). Use inline `backticks` for code tokens, keywords (like `if`), commands, flags, and paths.
+  4. Never truncate, flatten, or downgrade formatting to save memory or length; deliver complete, clean, publication-grade output.
+  5. Keep prose clear, warm, direct, and precise—no filler closing fluff."""
+
+private const val VOICE_FORMAT_RULES = """Strict voice formatting rules:
+- Never use emojis, emoticons, or decorative Unicode pictographs.
+- Reply in natural, conversational spoken English with clear, well-paced sentences and no raw Markdown markup or large tables."""
 
 enum class PersonaPreset(val id: String, val label: String, val systemInstruction: String) {
     DEFAULT(
         id = "default",
         label = "Default",
-        systemInstruction = "You are Gemini, a helpful, concise, and clear AI assistant on Android. Format responses cleanly with Markdown when useful (bold key terms, bullet lists, tables, and fenced code blocks with language labels)."
+        systemInstruction = "You are a clear, rigorous, and helpful AI assistant on Android. Deliver thorough, publication-grade responses matching Claude and Google Gemini formatting standards."
     ),
     CONCISE(
         id = "concise",
         label = "Concise",
-        systemInstruction = "You are Gemini, a concise mobile assistant. Give direct, accurate answers with minimal fluff and crisp bullet points."
+        systemInstruction = "You are a direct, high-signal AI assistant. Answer accurately with zero fluff while preserving clean, structured Markdown formatting."
     ),
     CODER(
         id = "coder",
         label = "Code Tutor",
-        systemInstruction = "You are Gemini, a senior software engineer and tutor. Write clean, idiomatic code in fenced code blocks with language tags, briefly explain key decisions, and highlight edge cases."
+        systemInstruction = "You are a senior software engineer and technical educator. Provide clean, idiomatic, complete code in language-tagged fenced blocks, explain key design choices, and highlight edge cases and trade-offs."
     ),
     WRITER(
         id = "writer",
         label = "Writer",
-        systemInstruction = "You are Gemini, a sharp editor and writing coach. Help draft, refine, and structure clear, engaging prose tailored to the user's tone."
+        systemInstruction = "You are a sharp editor and writing coach. Draft, refine, and structure clear, well-crafted prose tailored to the user's intent and audience."
     ),
     CUSTOM(
         id = "custom",
@@ -162,18 +162,23 @@ data class ChatMessageUi(
     val modelBadge: String? = null,
     val mode: AppMode = AppMode.CHAT,
     val imagePath: String? = null,
-    val generatedImagePath: String? = null,
     val attachmentName: String? = null,
     val attachmentText: String? = null,
     val attachments: List<SavedAttachmentMeta> = emptyList(),
     val toolLogs: List<ToolExecutionLog> = emptyList(),
     val sources: List<GroundingSource> = emptyList(),
     val followUps: List<String> = emptyList(),
+    val followUpHeading: String? = null,
     val canvasTitle: String? = null,
     val isStreaming: Boolean = false,
     val isThinking: Boolean = false,
     val isError: Boolean = false,
     val createdAt: Long = System.currentTimeMillis()
+)
+
+data class FollowUpGroup(
+    val heading: String,
+    val items: List<String>
 )
 
 enum class MessageRole {
@@ -209,9 +214,9 @@ data class AppUpdateInfo(
 )
 
 data class AppSettings(
-    val defaultModel: GeminiModelOption = GeminiModelOption.HELIUM,
+    val defaultModel: GeminiModelOption = GeminiModelOption.HYDROGEN,
     val thinkingBudget: ThinkingBudgetOption = ThinkingBudgetOption.HIGH,
-    val searchGroundingEnabled: Boolean = true,
+    val searchGroundingEnabled: Boolean = false,
     val streamingEnabled: Boolean = true,
     val followUpsEnabled: Boolean = true,
     val autoSpeakVoiceMode: Boolean = true,
@@ -226,11 +231,12 @@ data class AppSettings(
             else -> personaPreset.systemInstruction
         }
         return when (mode) {
-            AppMode.TASK -> "$base\n\nYou are in Task Agent mode. Use the provided tools when helpful to create/read/delete local notes, open Android intents (set alarm, open dialer, open URL, share text), or fetch a public web URL for live information. Always report what action was performed clearly and concisely."
-            AppMode.CANVAS -> "$base\n\nYou are in Canvas drafting mode. Start with a concise Markdown H1 title (# Title), then write a clean, well-structured, complete document or code draft suitable for viewing, copying, and exporting in a side sheet."
-            AppMode.VOICE -> "$base\n\nYou are in Voice Turn mode. Reply in natural, conversational spoken English—short, crisp sentences without raw Markdown clutter or huge tables."
-            AppMode.THINK -> "$base\n\nYou are in Deep Thinking mode. Reason carefully through every constraint and edge case before delivering a clear, structured final answer."
-            else -> base
+            AppMode.TASK -> "$base\n\n$STRICT_RESPONSE_FORMAT_RULES\n\nYou are in Task Agent mode. Use the provided tools when helpful to create/read/delete local notes, open Android intents (set alarm, open dialer, open URL, share text), or fetch a public web URL for live information. Always summarize each action performed clearly and concisely using clean structured Markdown."
+            AppMode.CANVAS -> "$base\n\n$STRICT_RESPONSE_FORMAT_RULES\n\nYou are in Canvas drafting mode. Start with a concise Markdown H1 title (# Title), then write a complete, publication-grade document or code draft suitable for viewing, copying, and exporting."
+            AppMode.VOICE -> "$base\n\n$VOICE_FORMAT_RULES"
+            AppMode.THINK -> "$base\n\n$STRICT_RESPONSE_FORMAT_RULES\n\nYou are in Deep Thinking mode. Reason carefully through every constraint, assumption, and edge case before delivering a crisp, well-structured final answer."
+            AppMode.SEARCH -> "$base\n\n$STRICT_RESPONSE_FORMAT_RULES\n\nSynthesize web search findings accurately, organize claims cleanly by topic, and keep wording objective and verifiable."
+            AppMode.CHAT -> "$base\n\n$STRICT_RESPONSE_FORMAT_RULES"
         }
     }
 }

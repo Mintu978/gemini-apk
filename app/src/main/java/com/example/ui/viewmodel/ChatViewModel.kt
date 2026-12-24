@@ -31,6 +31,7 @@ import com.example.data.repository.ChatRepository
 import com.example.util.AppUpdater
 import com.example.util.ImageCompressor
 import com.example.util.InstallLaunchResult
+import com.example.util.TextSanitizer
 import com.example.util.UpdateCheckResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -52,7 +53,7 @@ private const val TAG = "ChatViewModel"
 data class ChatUiState(
     val activeThreadId: Long? = null,
     val mode: AppMode = AppMode.CHAT,
-    val selectedModel: GeminiModelOption = GeminiModelOption.HELIUM,
+    val selectedModel: GeminiModelOption = GeminiModelOption.HYDROGEN,
     val composerText: String = "",
     val attachments: List<PendingAttachment> = emptyList(),
     val isGenerating: Boolean = false,
@@ -62,7 +63,9 @@ data class ChatUiState(
     val drawerSearchQuery: String = "",
     val speakingMessageId: Long? = null,
     val statusNotice: String? = null,
-    val activeCanvas: CanvasDocument? = null
+    val activeCanvas: CanvasDocument? = null,
+    val editingMessageId: Long? = null,
+    val feedbackByMessageId: Map<Long, Int> = emptyMap()
 )
 
 sealed interface UpdateUiState {
@@ -135,7 +138,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
             title = "Summarize today's top tech news",
             prompt = "Summarize the biggest tech and AI news happening right now.",
             preferredMode = AppMode.SEARCH,
-            preferredModel = GeminiModelOption.HELIUM
+            preferredModel = GeminiModelOption.HYDROGEN
         )
         AppMode.TASK -> SuggestionChip(
             title = "Set a 7:00 AM alarm",
@@ -146,19 +149,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
             title = "Solve a logic puzzle step by step",
             prompt = "Three boxes are labeled Apples, Oranges, and Mixed, but every label is wrong. You may pick only one fruit from one box. How do you relabel all three?",
             preferredMode = AppMode.THINK,
-            preferredModel = GeminiModelOption.CARBON
+            preferredModel = GeminiModelOption.HYDROGEN
         )
         AppMode.SEARCH -> SuggestionChip(
             title = "Check latest Android releases",
             prompt = "What are the latest Android OS updates and highlights right now?",
             preferredMode = AppMode.SEARCH,
-            preferredModel = GeminiModelOption.HELIUM
-        )
-        AppMode.IMAGE -> SuggestionChip(
-            title = "Create a minimalist blue nebula wallpaper",
-            prompt = "A sleek minimalist deep-black and glowing sapphire blue nebula silk wave wallpaper, ultra crisp, dark-mode aesthetic",
-            preferredMode = AppMode.IMAGE,
-            preferredModel = GeminiModelOption.IMAGE_NANO
+            preferredModel = GeminiModelOption.HYDROGEN
         )
         AppMode.CANVAS -> SuggestionChip(
             title = "Draft a Kotlin Coroutines cheat sheet",
@@ -176,8 +173,37 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
         _uiState.value = _uiState.value.copy(composerText = value)
     }
 
-    fun editUserPrompt(text: String) {
-        _uiState.value = _uiState.value.copy(composerText = text)
+    fun startEditingMessage(messageId: Long) {
+        if (_uiState.value.isGenerating) return
+        _uiState.value = _uiState.value.copy(editingMessageId = messageId)
+    }
+
+    fun cancelEditingMessage() {
+        _uiState.value = _uiState.value.copy(editingMessageId = null)
+    }
+
+    fun submitEditedPrompt(messageId: Long, newText: String) {
+        val trimmed = newText.trim()
+        val tid = _uiState.value.activeThreadId
+        if (trimmed.isBlank() || tid == null || _uiState.value.isGenerating) {
+            _uiState.value = _uiState.value.copy(editingMessageId = null)
+            return
+        }
+        _uiState.value = _uiState.value.copy(editingMessageId = null)
+        viewModelScope.launch {
+            chatRepository.updateUserPromptAndTruncate(tid, messageId, trimmed)
+            sendMessage(overridePrompt = trimmed, saveUserCopy = false)
+        }
+    }
+
+    fun toggleMessageFeedback(messageId: Long, value: Int) {
+        val current = _uiState.value.feedbackByMessageId
+        val next = if (current[messageId] == value) {
+            current - messageId
+        } else {
+            current + (messageId to value)
+        }
+        _uiState.value = _uiState.value.copy(feedbackByMessageId = next)
     }
 
     fun appendVoiceText(spoken: String, autoSendIfVoiceMode: Boolean = false) {
@@ -193,14 +219,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
 
     fun setMode(mode: AppMode) {
         val suggestedModel = when (mode) {
-            AppMode.IMAGE -> GeminiModelOption.IMAGE_NANO
-            AppMode.THINK -> GeminiModelOption.CARBON
-            AppMode.SEARCH -> GeminiModelOption.HELIUM
-            else -> if (_uiState.value.selectedModel == GeminiModelOption.IMAGE_NANO) {
-                settings.value.defaultModel.takeUnless { it == GeminiModelOption.IMAGE_NANO } ?: GeminiModelOption.HELIUM
-            } else {
-                _uiState.value.selectedModel
-            }
+            AppMode.THINK, AppMode.SEARCH -> GeminiModelOption.HYDROGEN
+            else -> _uiState.value.selectedModel
         }
         _uiState.value = _uiState.value.copy(
             mode = mode,
@@ -210,18 +230,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
     }
 
     fun selectModel(model: GeminiModelOption) {
-        val adjustedMode = if (model == GeminiModelOption.IMAGE_NANO) {
-            AppMode.IMAGE
-        } else if (_uiState.value.mode == AppMode.IMAGE) {
-            AppMode.CHAT
-        } else {
-            _uiState.value.mode
-        }
-        _uiState.value = _uiState.value.copy(selectedModel = model, mode = adjustedMode)
+        _uiState.value = _uiState.value.copy(selectedModel = model)
         viewModelScope.launch {
-            if (model != GeminiModelOption.IMAGE_NANO) {
-                settingsStore.updateDefaultModel(model)
-            }
+            settingsStore.updateDefaultModel(model)
         }
     }
 
@@ -242,15 +253,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
     }
 
     fun openCanvas(message: ChatMessageUi) {
-        val title = message.canvasTitle ?: message.text.lines()
+        val cleanText = TextSanitizer.stripEmojis(message.text)
+        val title = message.canvasTitle?.let(TextSanitizer::stripEmojis) ?: cleanText.lines()
             .firstOrNull { it.trim().startsWith("# ") }
             ?.trim()?.removePrefix("# ")?.trim()
             ?: "Canvas Draft"
-        val lang = if (message.text.contains("```kotlin")) "kotlin"
-        else if (message.text.contains("```python")) "python"
+        val lang = if (cleanText.contains("```kotlin")) "kotlin"
+        else if (cleanText.contains("```python")) "python"
         else "markdown"
         _uiState.value = _uiState.value.copy(
-            activeCanvas = CanvasDocument(title = title, content = message.text, languageHint = lang)
+            activeCanvas = CanvasDocument(title = title, content = cleanText, languageHint = lang)
         )
     }
 
@@ -265,7 +277,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
         _uiState.value = ChatUiState(
             activeThreadId = null,
             mode = _uiState.value.mode,
-            selectedModel = if (_uiState.value.mode == AppMode.IMAGE) GeminiModelOption.IMAGE_NANO else settings.value.defaultModel
+            selectedModel = settings.value.defaultModel
         )
     }
 
@@ -331,7 +343,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
                         )
                     }
                     if (prepared.type == AttachmentType.IMAGE && _uiState.value.mode == AppMode.CHAT) {
-                        _uiState.value = _uiState.value.copy(selectedModel = GeminiModelOption.NEON)
+                        _uiState.value = _uiState.value.copy(selectedModel = GeminiModelOption.HYDROGEN)
                     }
                 }.onFailure { err ->
                     Log.e(TAG, "Failed to prepare attachment", err)
@@ -356,10 +368,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
                     sizeBytes = prepared.sizeBytes,
                     filePath = prepared.filePath
                 )
-                val targetModel = if (_uiState.value.mode == AppMode.IMAGE) GeminiModelOption.IMAGE_NANO else GeminiModelOption.NEON
                 _uiState.value = _uiState.value.copy(
                     attachments = _uiState.value.attachments + attachment,
-                    selectedModel = targetModel
+                    selectedModel = GeminiModelOption.HYDROGEN
                 )
             }.onFailure { err ->
                 Log.e(TAG, "Camera capture save failed", err)
@@ -378,19 +389,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
         _uiState.value = _uiState.value.copy(
             attachments = _uiState.value.attachments.filterNot { it.id == id }
         )
-    }
-
-    fun saveGeneratedImageToGallery(filePath: String) {
-        viewModelScope.launch {
-            val res = ImageCompressor.saveImageToGallery(appContext, filePath)
-            res.onSuccess { msg -> showStatusNotice(msg) }
-                .onFailure { err -> _uiState.value = _uiState.value.copy(inlineError = err.localizedMessage ?: "Couldn't save image.") }
-        }
-    }
-
-    fun shareGeneratedImage(filePath: String) {
-        val res = ImageCompressor.shareImageFile(appContext, filePath)
-        res.onFailure { err -> _uiState.value = _uiState.value.copy(inlineError = err.localizedMessage ?: "Couldn't share image.") }
     }
 
     fun sendSuggestion(chip: SuggestionChip) {
@@ -447,10 +445,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
         val currentMode = _uiState.value.mode
         val imageAttachments = pending.filter { it.type == AttachmentType.IMAGE }
         val requestedModel = when {
-            currentMode == AppMode.IMAGE -> GeminiModelOption.IMAGE_NANO
-            currentMode == AppMode.SEARCH -> GeminiModelOption.HELIUM
-            currentMode == AppMode.THINK && currentSettings.thinkingBudget == ThinkingBudgetOption.HIGH -> GeminiModelOption.CARBON
-            imageAttachments.isNotEmpty() -> GeminiModelOption.NEON
+            currentMode == AppMode.SEARCH -> GeminiModelOption.HYDROGEN
+            currentMode == AppMode.THINK && currentSettings.thinkingBudget == ThinkingBudgetOption.HIGH -> GeminiModelOption.HYDROGEN
+            imageAttachments.isNotEmpty() && _uiState.value.selectedModel == GeminiModelOption.FLASH_LITE -> GeminiModelOption.HYDROGEN
             else -> _uiState.value.selectedModel
         }
 
@@ -510,13 +507,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
 
                 val liveTools = mutableListOf<ToolExecutionLog>()
                 val placeholderBadge = when (currentMode) {
-                    AppMode.IMAGE -> "Nano Banana 2.1 • Image"
                     AppMode.TASK -> "${requestedModel.shortName} • Task"
                     AppMode.THINK -> "${requestedModel.shortName} • Think"
-                    AppMode.SEARCH -> "Helium • Search"
+                    AppMode.SEARCH -> "Hydrogen • Search"
                     AppMode.CANVAS -> "${requestedModel.shortName} • Canvas"
                     AppMode.VOICE -> "${requestedModel.shortName} • Voice"
-                    AppMode.CHAT -> if (imageAttachments.isNotEmpty()) "Neon • Vision" else requestedModel.shortName
+                    AppMode.CHAT -> if (imageAttachments.isNotEmpty()) "${requestedModel.shortName} • Vision" else requestedModel.shortName
                 }
 
                 _uiState.value = _uiState.value.copy(
@@ -538,19 +534,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
                 val sysInstruction = currentSettings.effectiveSystemInstruction(currentMode)
 
                 val outcome = when (currentMode) {
-                    AppMode.IMAGE -> geminiRepository.generateOrEditImage(
-                        prompt = prompt,
-                        inputBitmaps = loadedBitmaps,
-                        onStatus = { status ->
-                            _uiState.value = _uiState.value.copy(
-                                streamingMessage = _uiState.value.streamingMessage?.copy(
-                                    text = status,
-                                    isThinking = true
-                                )
-                            )
-                        }
-                    )
-
                     AppMode.TASK -> geminiRepository.runTaskAgent(
                         history = historyWindow,
                         userText = prompt,
@@ -612,7 +595,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
                 ) {
                     geminiRepository.generateFollowUps(prompt, outcome.text)
                 } else {
-                    emptyList()
+                    null
                 }
 
                 val savedId = chatRepository.saveModelMessage(
@@ -622,10 +605,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
                     mode = currentMode,
                     modelId = outcome.modelUsed.id,
                     modelBadge = outcome.badge,
-                    generatedImagePath = outcome.generatedImagePath,
                     toolLogs = outcome.toolLogs,
                     sources = outcome.sources,
-                    followUps = savedFollowUps,
+                    followUps = savedFollowUps?.items.orEmpty(),
+                    followUpHeading = savedFollowUps?.heading,
                     canvasTitle = outcome.canvasTitle,
                     isError = false
                 )
@@ -636,11 +619,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Request timed out", e)
-                val msg = if (currentMode == AppMode.IMAGE) {
-                    "Image generation timed out after 60 seconds. Please try again."
-                } else {
-                    "Request timed out. Please try again or switch to Flash Lite."
-                }
+                val msg = "Request timed out. Please try again or switch to Flash Lite."
                 _uiState.value = _uiState.value.copy(
                     isGenerating = false,
                     streamingMessage = null,
@@ -654,7 +633,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
                 )
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Generation failed", e)
+                Log.e(TAG, "Generation failed (${e.javaClass.simpleName}): ${e.message} | cause=${e.cause}", e)
                 _uiState.value = _uiState.value.copy(
                     isGenerating = false,
                     streamingMessage = null,
@@ -877,23 +856,25 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), T
 
     private fun formatFriendlyError(e: Exception): String {
         val raw = e.localizedMessage.orEmpty()
-        val lower = raw.lowercase()
+        val causeMsg = e.cause?.localizedMessage?.takeIf { it.isNotBlank() && it != raw }
+        val combined = listOfNotNull(raw.takeIf { it.isNotBlank() }, causeMsg).joinToString(" — ")
+        val lower = combined.lowercase()
         return when {
             "429" in lower || "quota" in lower || "rate limit" in lower ->
-                "Rate limit or quota reached. Wait a moment, switch to Flash Lite, or check plan limits for image generation."
+                "Rate limit or quota reached. Wait a moment or switch to Flash Lite."
             "app check" in lower || "403" in lower ->
                 "App Check attestation error (403). Please reopen the app or check Firebase AI Logic setup."
             "unknownhost" in lower || "unable to resolve host" in lower || "network" in lower ->
                 "Unable to reach Gemini. Check your internet connection."
             "not supported" in lower || "unsupported" in lower || "400" in lower ->
-                "This model/mode or file format isn't supported together. Try switching model or removing the file. ($raw)"
-            raw.isNotBlank() -> raw
+                "This model/mode or file format isn't supported together. Try switching model or removing the file. ($combined)"
+            combined.isNotBlank() -> combined
             else -> "Something went wrong. Please try again."
         }
     }
 
     private fun stripMarkdownForSpeech(markdown: String): String =
-        markdown
+        TextSanitizer.stripEmojis(markdown)
             .replace(Regex("```[\\s\\S]*?```"), " code block omitted. ")
             .replace(Regex("[#*`_>~]+"), "")
             .replace(Regex("\\[([^]]+)]\\([^)]+\\)"), "$1")

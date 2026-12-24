@@ -1,7 +1,6 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -9,15 +8,14 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -32,17 +30,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.GraphicEq
-import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.VideoFile
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Icon
@@ -51,9 +47,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,6 +60,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.AppMode
@@ -75,15 +70,13 @@ import com.example.data.model.ThinkingBudgetOption
 import com.example.ui.theme.GeminiBlack
 import com.example.ui.theme.GeminiChipBg
 import com.example.ui.theme.GeminiChipBorder
-import com.example.ui.theme.GeminiGlowBlue
 import com.example.ui.theme.GeminiInputBg
 import com.example.ui.theme.GeminiPrimaryBlue
 import com.example.ui.theme.GeminiSoftBlue
 import com.example.ui.theme.GeminiTextPrimary
 import com.example.ui.theme.GeminiTextSecondary
-import com.example.ui.theme.GeminiTextTertiary
-import com.example.ui.theme.GeminiUserBubble
 import com.example.ui.theme.GeminiWarning
+import com.example.ui.theme.fontFamilyForText
 import com.example.util.ImageCompressor
 import java.io.File
 
@@ -111,37 +104,78 @@ fun GeminiBottomDock(
             .fillMaxWidth()
             .navigationBarsPadding()
             .imePadding()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Compact Thinking Budget control when Think mode is active
-        if (mode == AppMode.THINK) {
+        // Only show a compact mode pill when a non-Chat mode is active, keeping default Chat identical to the reference screenshots.
+        if (mode != AppMode.CHAT) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ThinkingBudgetOption.entries.forEach { option ->
-                    val active = option == thinkingBudget
-                    Surface(
-                        onClick = { onThinkingBudgetChange(option) },
-                        color = if (active) GeminiGlowBlue else GeminiChipBg.copy(alpha = 0.8f),
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, if (active) GeminiPrimaryBlue else GeminiChipBorder)
+                val icon = when (mode) {
+                    AppMode.TASK -> Icons.Rounded.Bolt
+                    AppMode.THINK -> Icons.Outlined.Psychology
+                    AppMode.SEARCH -> Icons.Outlined.Public
+                    AppMode.CANVAS -> Icons.Outlined.Description
+                    AppMode.VOICE -> Icons.Outlined.GraphicEq
+                    AppMode.CHAT -> Icons.Rounded.Add
+                }
+                Surface(
+                    onClick = { onModeChange(AppMode.CHAT) },
+                    color = GeminiChipBg,
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, GeminiChipBorder),
+                    modifier = Modifier.testTag("active_mode_chip")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = "Think: ${option.label}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (active) GeminiTextPrimary else GeminiTextSecondary,
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = GeminiSoftBlue,
+                            modifier = Modifier.size(15.dp)
                         )
+                        Text(
+                            text = if (mode == AppMode.THINK) "Think • ${thinkingBudget.label}" else mode.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = GeminiTextPrimary
+                        )
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "Switch back to Chat",
+                            tint = GeminiTextSecondary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+                if (mode == AppMode.THINK) {
+                    ThinkingBudgetOption.entries.forEach { option ->
+                        val active = option == thinkingBudget
+                        Surface(
+                            onClick = { onThinkingBudgetChange(option) },
+                            color = if (active) GeminiInputBg else GeminiBlack,
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, if (active) GeminiSoftBlue else GeminiChipBorder)
+                        ) {
+                            Text(
+                                text = option.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (active) GeminiTextPrimary else GeminiTextSecondary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            )
+                        }
                     }
                 }
             }
         }
-
-        // Scrollable mode switcher covering Chat, Task, Think, Search, Image, Canvas, Voice
-        ModePillStrip(mode = mode, onModeChange = onModeChange)
 
         // Scrollable multi-file attachment strip (hidden when empty)
         if (attachments.isNotEmpty()) {
@@ -149,7 +183,7 @@ fun GeminiBottomDock(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 2.dp),
+                    .padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 attachments.forEach { attachment ->
@@ -161,14 +195,14 @@ fun GeminiBottomDock(
             }
         }
 
-        // Full-width dark pill input bar (#1E1F20 style)
+        // Minimal full-width pill input bar matching the reference Gemini screenshots (#1E1F20, + / Ask Gemini / mic)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(28.dp))
+                .heightIn(min = 56.dp)
+                .clip(RoundedCornerShape(32.dp))
                 .background(GeminiInputBg)
-                .border(1.dp, GeminiChipBorder.copy(alpha = 0.8f), RoundedCornerShape(28.dp))
-                .padding(horizontal = 4.dp, vertical = 4.dp),
+                .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.Bottom
         ) {
             IconButton(
@@ -176,23 +210,26 @@ fun GeminiBottomDock(
                 modifier = Modifier.testTag("input_attach_button")
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Add,
+                    imageVector = Icons.Rounded.Add,
                     contentDescription = stringResource(R.string.cd_attach),
                     tint = GeminiTextPrimary,
-                    modifier = Modifier.size(23.dp)
+                    modifier = Modifier.size(26.dp)
                 )
             }
 
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(vertical = 12.dp, horizontal = 4.dp),
+                    .padding(vertical = 13.dp, horizontal = 4.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
                 if (composerText.isEmpty()) {
                     Text(
                         text = mode.shortHint,
-                        style = MaterialTheme.typography.bodyLarge,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = 16.5.sp,
+                            fontWeight = FontWeight.Normal
+                        ),
                         color = GeminiTextSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -201,8 +238,13 @@ fun GeminiBottomDock(
                 BasicTextField(
                     value = composerText,
                     onValueChange = onTextChange,
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = GeminiTextPrimary),
-                    cursorBrush = SolidColor(GeminiPrimaryBlue),
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                        fontFamily = fontFamilyForText(composerText),
+                        fontSize = 16.5.sp,
+                        lineHeight = 23.sp,
+                        color = GeminiTextPrimary
+                    ),
+                    cursorBrush = SolidColor(GeminiTextPrimary),
                     maxLines = 5,
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.Sentences,
@@ -256,7 +298,7 @@ fun GeminiBottomDock(
                             modifier = Modifier
                                 .size(34.dp)
                                 .clip(CircleShape)
-                                .background(GeminiSoftBlue),
+                                .background(GeminiTextPrimary),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -276,75 +318,10 @@ fun GeminiBottomDock(
                             imageVector = Icons.Outlined.Mic,
                             contentDescription = stringResource(R.string.cd_voice_input),
                             tint = if (mode == AppMode.VOICE) GeminiSoftBlue else GeminiTextPrimary,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(23.dp)
                         )
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ModePillStrip(
-    mode: AppMode,
-    onModeChange: (AppMode) -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(GeminiChipBg.copy(alpha = 0.9f))
-            .border(1.dp, GeminiChipBorder, RoundedCornerShape(50))
-            .horizontalScroll(rememberScrollState())
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        AppMode.entries.forEach { option ->
-            val selected = option == mode
-            val bg by animateColorAsState(
-                targetValue = if (selected) {
-                    if (option == AppMode.CHAT) GeminiUserBubble else GeminiGlowBlue
-                } else {
-                    GeminiChipBg.copy(alpha = 0f)
-                },
-                label = "modeBg"
-            )
-            val icon = when (option) {
-                AppMode.CHAT -> Icons.Rounded.AutoAwesome
-                AppMode.TASK -> Icons.Rounded.Bolt
-                AppMode.THINK -> Icons.Outlined.Psychology
-                AppMode.SEARCH -> Icons.Outlined.Public
-                AppMode.IMAGE -> Icons.Outlined.Image
-                AppMode.CANVAS -> Icons.Outlined.Description
-                AppMode.VOICE -> Icons.Outlined.GraphicEq
-            }
-            Row(
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .height(34.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(bg)
-                    .clickable { onModeChange(option) }
-                    .padding(horizontal = 12.dp)
-                    .testTag("mode_toggle_${option.name.lowercase()}"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (selected) GeminiSoftBlue else GeminiTextTertiary,
-                    modifier = Modifier.size(14.dp)
-                )
-                Spacer(modifier = Modifier.width(5.dp))
-                Text(
-                    text = option.label,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                    ),
-                    color = if (selected) GeminiTextPrimary else GeminiTextSecondary
-                )
             }
         }
     }

@@ -65,6 +65,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
+import com.example.data.model.AppMode
 import com.example.data.model.AppSettings
 import com.example.data.model.AppUpdateInfo
 import com.example.data.model.GeminiModelOption
@@ -91,6 +92,8 @@ import com.example.ui.theme.GeminiTextTertiary
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AttachmentPickerSheet(
+    currentMode: AppMode,
+    onSelectMode: (AppMode) -> Unit,
     onDismiss: () -> Unit,
     onPickImage: () -> Unit,
     onOpenCamera: () -> Unit,
@@ -111,11 +114,45 @@ fun AttachmentPickerSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
+                text = "Mode",
+                style = MaterialTheme.typography.labelLarge,
+                color = GeminiTextSecondary
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AppMode.entries.forEach { option ->
+                    val selected = option == currentMode
+                    Surface(
+                        onClick = {
+                            onSelectMode(option)
+                            onDismiss()
+                        },
+                        color = if (selected) GeminiTextPrimary else GeminiInputBg,
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, if (selected) GeminiTextPrimary else GeminiChipBorder),
+                        modifier = Modifier.testTag("mode_toggle_${option.name.lowercase()}")
+                    ) {
+                        Text(
+                            text = option.label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = if (selected) GeminiBlack else GeminiTextPrimary,
+                            modifier = Modifier.padding(horizontal = 15.dp, vertical = 9.dp)
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(color = GeminiDivider, modifier = Modifier.padding(vertical = 2.dp))
+            Text(
                 text = stringResource(R.string.attach_sheet_title),
                 style = MaterialTheme.typography.titleMedium,
                 color = GeminiTextPrimary
             )
-            Spacer(modifier = Modifier.height(2.dp))
             AttachmentOptionRow(
                 icon = Icons.Outlined.PhotoLibrary,
                 title = "Photos (multi-select)",
@@ -454,7 +491,7 @@ fun AppSettingsSheet(
 
             // Low-RAM summary info
             Text(
-                text = "Memory mode: last 12 messages kept in active context • images compressed to ≤1024px",
+                text = "Active context: last 12 messages • full Markdown formatting • images compressed to ≤1024px",
                 style = MaterialTheme.typography.labelSmall,
                 color = GeminiTextTertiary
             )

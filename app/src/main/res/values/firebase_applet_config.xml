@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
-<resources>
-    <string name="recaptcha_site_key" translatable="false">6Le4u08uAAAAAK4vt3RK-lSUrjBWfMk37mt_p47q</string>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="recaptcha_site_key" translatable="false" tools:ignore="UnusedResources">6Le4u08uAAAAAK4vt3RK-lSUrjBWfMk37mt_p47q</string>
 </resources>

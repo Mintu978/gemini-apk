@@ -6,6 +6,7 @@ import android.util.Log
 import com.example.data.model.AppMode
 import com.example.data.model.AttachmentType
 import com.example.data.model.ChatMessageUi
+import com.example.data.model.FollowUpGroup
 import com.example.data.model.GeminiModelOption
 import com.example.data.model.GroundingSource
 import com.example.data.model.MessageRole
@@ -15,6 +16,7 @@ import com.example.data.model.ToolExecutionLog
 import com.example.data.repository.ChatRepository
 import com.example.util.ImageCompressor
 import com.example.util.IntentActions
+import com.example.util.TextSanitizer
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -22,10 +24,8 @@ import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.FunctionCallPart
 import com.google.firebase.ai.type.FunctionDeclaration
 import com.google.firebase.ai.type.FunctionResponsePart
-import com.google.firebase.ai.type.ImagePart
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
-import com.google.firebase.ai.type.ResponseModality
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.TextPart
@@ -51,10 +51,9 @@ import org.json.JSONObject
 
 private const val TAG = "GeminiRepository"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val CARBON_PRIMARY_TIMEOUT_MS = 38_000L
+private const val HIGH_THINK_TIMEOUT_MS = 38_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
-private const val CARBON_FALLBACK_TIMEOUT_MS = 25_000L
-private const val IMAGE_GEN_TIMEOUT_MS = 60_000L
+private const val HIGH_THINK_FALLBACK_TIMEOUT_MS = 25_000L
 private const val MAX_AGENT_STEPS = 4
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
@@ -76,7 +75,6 @@ data class GenerationOutcome(
     val thoughtText: String? = null,
     val modelUsed: GeminiModelOption,
     val badge: String,
-    val generatedImagePath: String? = null,
     val toolLogs: List<ToolExecutionLog> = emptyList(),
     val sources: List<GroundingSource> = emptyList(),
     val canvasTitle: String? = null
@@ -89,9 +87,12 @@ class GeminiRepository(
     private val followUpSchema by lazy {
         Schema.obj(
             properties = mapOf(
+                "heading" to Schema.string(
+                    description = "Short natural 2-6 word intro question or phrase in the exact language of the user (e.g., 'A few ways we can jump in:' or 'Want another joke?')"
+                ),
                 "suggestions" to Schema.array(
-                    items = Schema.string(description = "Short natural follow-up question under 8 words"),
-                    description = "2 or 3 helpful next-step questions"
+                    items = Schema.string(description = "Short natural next prompt under 10 words in the user's language"),
+                    description = "2 or 3 helpful next-step prompts"
                 )
             )
         )
@@ -103,20 +104,10 @@ class GeminiRepository(
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = followUpSchema
-                maxOutputTokens = 1024
+                maxOutputTokens = 4096
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = ThinkingLevel.MINIMAL
                 }
-            }
-        )
-    }
-
-    private val imageGenModel by lazy {
-        // Minimal safe baseline using ResponseModality.IMAGE + TEXT for interleaved caption + artwork.
-        Firebase.ai.generativeModel(
-            modelName = GeminiModelOption.IMAGE_NANO.id,
-            generationConfig = generationConfig {
-                responseModalities = listOf(ResponseModality.IMAGE, ResponseModality.TEXT)
             }
         )
     }
@@ -202,14 +193,20 @@ class GeminiRepository(
         mode: AppMode,
         tools: List<Tool>? = null
     ): GenerativeModel {
-        val level = when {
-            option == GeminiModelOption.CARBON -> ThinkingLevel.HIGH
-            mode == AppMode.THINK && thinkingBudget == ThinkingBudgetOption.HIGH -> ThinkingLevel.HIGH
-            mode == AppMode.THINK && thinkingBudget == ThinkingBudgetOption.MEDIUM -> ThinkingLevel.MEDIUM
-            option == GeminiModelOption.FLASH_LITE -> ThinkingLevel.MINIMAL
-            else -> ThinkingLevel.LOW
+        val level = when (option) {
+            GeminiModelOption.FLASH_LITE -> when {
+                mode == AppMode.THINK && thinkingBudget == ThinkingBudgetOption.HIGH -> ThinkingLevel.HIGH
+                mode == AppMode.THINK && thinkingBudget == ThinkingBudgetOption.MEDIUM -> ThinkingLevel.MEDIUM
+                else -> ThinkingLevel.MINIMAL
+            }
+            // gemini-4-hydrogen and gemini-3.8-flash reject ThinkingLevel.MINIMAL with HTTP 400.
+            GeminiModelOption.HYDROGEN, GeminiModelOption.FLASH_38 -> when {
+                mode == AppMode.THINK && thinkingBudget == ThinkingBudgetOption.HIGH -> ThinkingLevel.HIGH
+                mode == AppMode.THINK && thinkingBudget == ThinkingBudgetOption.MEDIUM -> ThinkingLevel.MEDIUM
+                else -> ThinkingLevel.LOW
+            }
         }
-        // For gemini-4-carbon with ThinkingLevel.HIGH, never set maxOutputTokens.
+        // Never set maxOutputTokens when ThinkingLevel.HIGH is active.
         val config = generationConfig {
             thinkingConfig = thinkingConfig {
                 thinkingLevel = level
@@ -220,33 +217,6 @@ class GeminiRepository(
             generationConfig = config,
             systemInstruction = content { text(systemInstruction) },
             tools = tools
-        )
-    }
-
-    suspend fun generateOrEditImage(
-        prompt: String,
-        inputBitmaps: List<Bitmap>,
-        onStatus: (String) -> Unit
-    ): GenerationOutcome {
-        onStatus(if (inputBitmaps.isEmpty()) "Synthesizing image…" else "Editing image…")
-        val contentPayload = content("user") {
-            inputBitmaps.forEach { image(it) }
-            text(prompt.ifBlank { "Enhance and refine this image." })
-        }
-        val response = withTimeout(IMAGE_GEN_TIMEOUT_MS) {
-            imageGenModel.generateContent(contentPayload)
-        }
-        val parts = response.candidates.firstOrNull()?.content?.parts.orEmpty()
-        val imagePart = parts.filterIsInstance<ImagePart>().firstOrNull()
-        val bitmap = imagePart?.image ?: error("No image was returned by the model. Try a different prompt.")
-        val caption = parts.filterIsInstance<TextPart>().joinToString(" ") { it.text }.trim()
-        val savedPath = ImageCompressor.saveGeneratedImage(context, bitmap).getOrThrow()
-
-        return GenerationOutcome(
-            text = caption.ifBlank { "Here is your generated image." },
-            modelUsed = GeminiModelOption.IMAGE_NANO,
-            badge = "Nano Banana 2.1 • Image",
-            generatedImagePath = savedPath
         )
     }
 
@@ -265,15 +235,14 @@ class GeminiRepository(
     ): GenerationOutcome {
         val hasImages = loadedBitmaps.isNotEmpty()
         val effectiveModel = when {
-            mode == AppMode.SEARCH -> GeminiModelOption.HELIUM
-            mode == AppMode.THINK && thinkingBudget == ThinkingBudgetOption.HIGH -> GeminiModelOption.CARBON
-            selectedModel == GeminiModelOption.IMAGE_NANO -> if (hasImages) GeminiModelOption.NEON else GeminiModelOption.HELIUM
-            hasImages -> GeminiModelOption.NEON
+            mode == AppMode.SEARCH -> GeminiModelOption.HYDROGEN
+            mode == AppMode.THINK && thinkingBudget == ThinkingBudgetOption.HIGH -> GeminiModelOption.HYDROGEN
+            hasImages && selectedModel == GeminiModelOption.FLASH_LITE -> GeminiModelOption.HYDROGEN
             else -> selectedModel
         }
 
         val useSearchGrounding = (mode == AppMode.SEARCH || searchGroundingEnabled) &&
-            effectiveModel == GeminiModelOption.HELIUM &&
+            effectiveModel.supportsGoogleSearch &&
             !hasImages &&
             mode != AppMode.CANVAS
 
@@ -289,8 +258,9 @@ class GeminiRepository(
 
         val chatHistory = history.toFirebaseHistory()
         val promptContent = buildMultiFileUserContent(userText, attachments, loadedBitmaps)
-        val primaryTimeout = if (effectiveModel == GeminiModelOption.CARBON) CARBON_PRIMARY_TIMEOUT_MS else PRIMARY_TIMEOUT_MS
-        val fallbackTimeout = if (effectiveModel == GeminiModelOption.CARBON) CARBON_FALLBACK_TIMEOUT_MS else FALLBACK_TIMEOUT_MS
+        val isHighThink = mode == AppMode.THINK && thinkingBudget == ThinkingBudgetOption.HIGH
+        val primaryTimeout = if (isHighThink) HIGH_THINK_TIMEOUT_MS else PRIMARY_TIMEOUT_MS
+        val fallbackTimeout = if (isHighThink) HIGH_THINK_FALLBACK_TIMEOUT_MS else FALLBACK_TIMEOUT_MS
 
         var usedModel = effectiveModel
         var usedBadge = badge
@@ -305,12 +275,20 @@ class GeminiRepository(
             onFallback = {
                 usedModel = GeminiModelOption.FLASH_LITE
                 usedBadge = "Flash Lite • Fallback"
+                sources.clear()
+                thoughtBuffer.clear()
             }
         ) { model ->
-            val chat = model.startChat(history = chatHistory)
-            if (streamingEnabled) {
+            // Use unary generateContent/sendMessage when Google Search grounding is attached to avoid SSE grounding-chunk UnknownException.
+            val useStream = streamingEnabled && !useSearchGrounding
+            if (useStream) {
                 val acc = StringBuilder()
-                chat.sendMessageStream(promptContent).collect { chunk ->
+                val flow = if (chatHistory.isEmpty()) {
+                    model.generateContentStream(promptContent)
+                } else {
+                    model.startChat(history = chatHistory).sendMessageStream(promptContent)
+                }
+                flow.collect { chunk ->
                     chunk.candidates.firstOrNull()?.groundingMetadata?.groundingChunks?.forEach { gChunk ->
                         val web = gChunk.web
                         val uri = web?.uri
@@ -324,7 +302,6 @@ class GeminiRepository(
                             )
                         }
                     }
-                    // Capture thought/reasoning parts separately for collapsible Think UI
                     chunk.candidates.firstOrNull()?.content?.parts?.forEach { part ->
                         if (part is TextPart && part.isThought) {
                             thoughtBuffer.append(part.text)
@@ -335,12 +312,19 @@ class GeminiRepository(
                         acc.append(delta)
                     }
                     if (!delta.isNullOrEmpty() || thoughtBuffer.isNotEmpty()) {
-                        onPartialUpdate(acc.toString(), thoughtBuffer.toString().takeIf { it.isNotBlank() })
+                        onPartialUpdate(
+                            TextSanitizer.stripEmojis(acc.toString()),
+                            thoughtBuffer.toString().takeIf { it.isNotBlank() }?.let(TextSanitizer::stripEmojis)
+                        )
                     }
                 }
                 acc.toString()
             } else {
-                val response = chat.sendMessage(promptContent)
+                val response = if (chatHistory.isEmpty()) {
+                    model.generateContent(promptContent)
+                } else {
+                    model.startChat(history = chatHistory).sendMessage(promptContent)
+                }
                 response.candidates.firstOrNull()?.groundingMetadata?.groundingChunks?.forEach { gChunk ->
                     val web = gChunk.web
                     val uri = web?.uri
@@ -359,22 +343,27 @@ class GeminiRepository(
                         thoughtBuffer.append(part.text)
                     }
                 }
-                val text = response.text.orEmpty()
+                val text = TextSanitizer.stripEmojis(response.text.orEmpty())
                 if (text.isNotBlank() || thoughtBuffer.isNotEmpty()) {
-                    onPartialUpdate(text, thoughtBuffer.toString().takeIf { it.isNotBlank() })
+                    onPartialUpdate(
+                        text,
+                        thoughtBuffer.toString().takeIf { it.isNotBlank() }?.let(TextSanitizer::stripEmojis)
+                    )
                 }
                 text
             }
         }
 
-        if (fullText.isBlank()) {
+        val cleanedText = TextSanitizer.stripEmojis(fullText).trim()
+        if (cleanedText.isBlank()) {
             error("The model returned an empty response. Please try again.")
         }
 
-        val canvasTitle = if (mode == AppMode.CANVAS) extractCanvasTitle(fullText, userText) else null
+        val cleanedThought = thoughtBuffer.toString().trim().takeIf { it.isNotBlank() }?.let(TextSanitizer::stripEmojis)
+        val canvasTitle = if (mode == AppMode.CANVAS) extractCanvasTitle(cleanedText, userText) else null
         return GenerationOutcome(
-            text = fullText.trim(),
-            thoughtText = thoughtBuffer.toString().trim().takeIf { it.isNotBlank() },
+            text = cleanedText,
+            thoughtText = cleanedThought,
             modelUsed = usedModel,
             badge = usedBadge,
             sources = sources.values.take(6),
@@ -392,10 +381,10 @@ class GeminiRepository(
         onToolEvent: (ToolExecutionLog) -> Unit,
         onPartialText: (String) -> Unit
     ): GenerationOutcome {
-        val effectiveModel = when {
-            loadedBitmaps.isNotEmpty() -> GeminiModelOption.NEON
-            selectedModel == GeminiModelOption.IMAGE_NANO -> GeminiModelOption.HELIUM
-            else -> selectedModel
+        val effectiveModel = if (loadedBitmaps.isNotEmpty() && selectedModel == GeminiModelOption.FLASH_LITE) {
+            GeminiModelOption.HYDROGEN
+        } else {
+            selectedModel
         }
 
         val primary = buildModel(effectiveModel, systemInstruction, ThinkingBudgetOption.LOW, AppMode.TASK, taskTools)
@@ -411,8 +400,8 @@ class GeminiRepository(
 
         val chatHistory = history.toFirebaseHistory()
         val initialPrompt = buildMultiFileUserContent(userText, attachments, loadedBitmaps)
-        val primaryTimeout = if (effectiveModel == GeminiModelOption.CARBON) CARBON_PRIMARY_TIMEOUT_MS else PRIMARY_TIMEOUT_MS
-        val fallbackTimeout = if (effectiveModel == GeminiModelOption.CARBON) CARBON_FALLBACK_TIMEOUT_MS else FALLBACK_TIMEOUT_MS
+        val primaryTimeout = PRIMARY_TIMEOUT_MS
+        val fallbackTimeout = FALLBACK_TIMEOUT_MS
 
         val replyText = runWithFallback(
             primary = primary,
@@ -445,7 +434,7 @@ class GeminiRepository(
                 response = chat.sendMessage(responseContent)
             }
 
-            val finalText = response.text.orEmpty()
+            val finalText = TextSanitizer.stripEmojis(response.text.orEmpty())
             if (finalText.isNotBlank()) onPartialText(finalText)
             finalText
         }
@@ -466,11 +455,12 @@ class GeminiRepository(
         )
     }
 
-    suspend fun generateFollowUps(userPrompt: String, assistantReply: String): List<String> {
+    suspend fun generateFollowUps(userPrompt: String, assistantReply: String): FollowUpGroup? {
         return try {
             withTimeout(12_000L) {
                 val prompt = buildString {
-                    appendLine("Suggest 3 concise, useful follow-up questions the user might ask next (each under 7 words).")
+                    appendLine("Write a short natural section heading (2-6 words) and 2-3 helpful follow-up prompts the user can tap next.")
+                    appendLine("Match the exact language of the user (e.g., Amharic if the user wrote in Amharic, English if English). Strictly no emojis.")
                     appendLine("User asked: ${userPrompt.take(300)}")
                     appendLine("Assistant replied: ${assistantReply.take(500)}")
                 }
@@ -479,17 +469,21 @@ class GeminiRepository(
                     buffer.append(chunk.text.orEmpty())
                 }
                 val json = JSONObject(buffer.toString())
-                val arr = json.optJSONArray("suggestions") ?: return@withTimeout emptyList()
-                (0 until arr.length())
-                    .map { arr.optString(it).trim() }
+                val arr = json.optJSONArray("suggestions") ?: return@withTimeout null
+                val items = (0 until arr.length())
+                    .map { TextSanitizer.stripEmojis(arr.optString(it)).trim() }
                     .filter { it.isNotBlank() }
                     .take(3)
+                if (items.isEmpty()) return@withTimeout null
+                val heading = TextSanitizer.stripEmojis(json.optString("heading")).trim()
+                    .ifBlank { "A few ways we can jump in:" }
+                FollowUpGroup(heading = heading, items = items)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "Skipping follow-up generation: ${e.message}")
-            emptyList()
+            null
         }
     }
 
@@ -671,22 +665,43 @@ class GeminiRepository(
         }
     }
 
-    private fun List<ChatMessageUi>.toFirebaseHistory(): List<Content> = mapNotNull { msg ->
-        val role = if (msg.role == MessageRole.USER) "user" else "model"
-        val body = buildString {
-            if (msg.attachments.isNotEmpty()) {
-                val names = msg.attachments.joinToString(", ") { it.displayName }
-                appendLine("[Attachments: $names]")
-            } else if (!msg.attachmentName.isNullOrBlank()) {
-                appendLine("[Attached file: ${msg.attachmentName}]")
+    private fun List<ChatMessageUi>.toFirebaseHistory(): List<Content> {
+        val result = mutableListOf<Content>()
+        var lastRole: String? = null
+        for (msg in this) {
+            val role = if (msg.role == MessageRole.USER) "user" else "model"
+            // Firebase chat history must start with a user turn and alternate user/model roles.
+            if (result.isEmpty() && role != "user") continue
+            val body = buildString {
+                if (msg.attachments.isNotEmpty()) {
+                    val names = msg.attachments.joinToString(", ") { it.displayName }
+                    appendLine("[Attachments: $names]")
+                } else if (!msg.attachmentName.isNullOrBlank()) {
+                    appendLine("[Attached file: ${msg.attachmentName}]")
+                }
+                if (!msg.attachmentText.isNullOrBlank()) {
+                    appendLine(msg.attachmentText.take(2_000))
+                    appendLine()
+                }
+                append(msg.text)
+            }.trim()
+            if (body.isBlank()) continue
+            if (role == lastRole) {
+                val previousText = result.last().parts
+                    .filterIsInstance<TextPart>()
+                    .joinToString("\n\n") { it.text }
+                val merged = if (previousText.isBlank()) body else "$previousText\n\n$body"
+                result[result.lastIndex] = content(role) { text(merged) }
+            } else {
+                result.add(content(role) { text(body) })
+                lastRole = role
             }
-            if (!msg.attachmentText.isNullOrBlank()) {
-                appendLine(msg.attachmentText.take(2_000))
-                appendLine()
-            }
-            append(msg.text)
-        }.trim()
-        if (body.isBlank()) null else content(role) { text(body) }
+        }
+        // Ensure history ends on model before appending the next user turn.
+        if (result.isNotEmpty() && lastRole == "user") {
+            result.removeAt(result.lastIndex)
+        }
+        return result
     }
 
     private fun extractCanvasTitle(markdown: String, fallbackPrompt: String): String {
@@ -710,10 +725,8 @@ class GeminiRepository(
             AppMode.SEARCH -> parts.add("Search")
             AppMode.CANVAS -> parts.add("Canvas")
             AppMode.VOICE -> parts.add("Voice")
-            AppMode.IMAGE -> parts.add("Image")
             AppMode.CHAT -> {
                 if (hasImages) parts.add("Vision")
-                else if (model == GeminiModelOption.CARBON) parts.add("High Thinking")
                 else if (useSearch) parts.add("Web")
             }
         }
@@ -750,6 +763,7 @@ class GeminiRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            Log.e(TAG, "Primary model failed: ${e.javaClass.simpleName} msg=${e.message} cause=${e.cause}", e)
             if (fallback == null || !isTransientAiFailure(e)) {
                 throw e
             }

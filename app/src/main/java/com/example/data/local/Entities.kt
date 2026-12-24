@@ -13,7 +13,7 @@ data class ChatThreadEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val title: String,
     val lastMode: String = "CHAT",
-    val modelId: String = "gemini-helium",
+    val modelId: String = "gemini-4-hydrogen",
     val updatedAt: Long = System.currentTimeMillis()
 )
 
@@ -39,7 +39,6 @@ data class ChatMessageEntity(
     val modelBadge: String? = null,
     val mode: String = "CHAT",
     val imagePath: String? = null,
-    val generatedImagePath: String? = null,
     val attachmentName: String? = null,
     val attachmentText: String? = null,
     val attachmentsJson: String = "[]",

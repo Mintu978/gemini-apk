@@ -17,6 +17,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,18 +38,20 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.StickyNote2
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.GraphicEq
-import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -62,6 +65,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,19 +74,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.AppMode
 import com.example.data.model.CanvasDocument
@@ -95,6 +98,7 @@ import com.example.ui.components.AssistantMessageItem
 import com.example.ui.components.AttachmentPickerSheet
 import com.example.ui.components.CanvasDraftSheet
 import com.example.ui.components.ChatHistoryDrawerSheet
+import com.example.ui.components.ComposeNewChatIcon
 import com.example.ui.components.ConfirmClearHistoryDialog
 import com.example.ui.components.GeminiAtmosphereBox
 import com.example.ui.components.GeminiBottomDock
@@ -106,6 +110,7 @@ import com.example.ui.theme.GeminiChipBg
 import com.example.ui.theme.GeminiChipBorder
 import com.example.ui.theme.GeminiErrorContainer
 import com.example.ui.theme.GeminiErrorRed
+import com.example.ui.theme.GeminiInputBg
 import com.example.ui.theme.GeminiPrimaryBlue
 import com.example.ui.theme.GeminiSoftBlue
 import com.example.ui.theme.GeminiSurface
@@ -114,6 +119,7 @@ import com.example.ui.theme.GeminiTextSecondary
 import com.example.ui.viewmodel.ChatViewModel
 import com.example.ui.viewmodel.UpdateUiState
 import com.example.util.IntentActions
+import com.example.util.TextSanitizer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Calendar
@@ -137,6 +143,7 @@ fun GeminiChatScreen(
     val voiceUnavailableMessage = stringResource(R.string.error_voice_unavailable)
 
     var showModelMenu by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
     var showAttachmentSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showNotesSheet by remember { mutableStateOf(false) }
@@ -144,6 +151,11 @@ fun GeminiChatScreen(
     var pendingExportDoc by remember { mutableStateOf<CanvasDocument?>(null) }
 
     val listState = rememberLazyListState()
+    val showScrollToBottom by remember {
+        derivedStateOf {
+            listState.canScrollForward
+        }
+    }
 
     BackHandler(enabled = drawerState.isOpen) {
         scope.launch { drawerState.close() }
@@ -258,7 +270,9 @@ fun GeminiChatScreen(
             Column(modifier = Modifier.fillMaxSize()) {
                 GeminiTopBar(
                     selectedModel = uiState.selectedModel,
+                    currentMode = uiState.mode,
                     showModelMenu = showModelMenu,
+                    showOverflowMenu = showOverflowMenu,
                     onMenuClick = { scope.launch { drawerState.open() } },
                     onToggleModelMenu = { showModelMenu = !showModelMenu },
                     onDismissModelMenu = { showModelMenu = false },
@@ -267,7 +281,20 @@ fun GeminiChatScreen(
                         showModelMenu = false
                     },
                     onNewChatClick = viewModel::startNewChat,
-                    onSettingsClick = { showSettingsSheet = true }
+                    onToggleOverflowMenu = { showOverflowMenu = !showOverflowMenu },
+                    onDismissOverflowMenu = { showOverflowMenu = false },
+                    onSelectMode = { mode ->
+                        viewModel.setMode(mode)
+                        showOverflowMenu = false
+                    },
+                    onOpenNotes = {
+                        showOverflowMenu = false
+                        showNotesSheet = true
+                    },
+                    onSettingsClick = {
+                        showOverflowMenu = false
+                        showSettingsSheet = true
+                    }
                 )
 
                 Box(
@@ -292,8 +319,8 @@ fun GeminiChatScreen(
                                 .fillMaxSize()
                                 .widthIn(max = 720.dp)
                                 .align(Alignment.TopCenter),
-                            contentPadding = PaddingValues(top = 12.dp, bottom = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(18.dp)
+                            contentPadding = PaddingValues(top = 12.dp, bottom = 20.dp),
+                            verticalArrangement = Arrangement.spacedBy(20.dp)
                         ) {
                             itemsIndexed(
                                 items = messages,
@@ -302,21 +329,25 @@ fun GeminiChatScreen(
                                 if (msg.role == MessageRole.USER) {
                                     UserMessageBubble(
                                         message = msg,
-                                        onEditPrompt = viewModel::editUserPrompt
+                                        isEditing = uiState.editingMessageId == msg.id,
+                                        onStartEdit = { viewModel.startEditingMessage(msg.id) },
+                                        onCancelEdit = viewModel::cancelEditingMessage,
+                                        onSubmitEdit = { updated -> viewModel.submitEditedPrompt(msg.id, updated) }
                                     )
                                 } else {
                                     AssistantMessageItem(
                                         message = msg,
                                         isLatest = index == messages.lastIndex && uiState.streamingMessage == null,
                                         isSpeaking = uiState.speakingMessageId == msg.id,
-                                        onCopy = { copyToClipboard(context, msg.text) },
-                                        onShare = { IntentActions.shareText(context, msg.text) },
+                                        feedbackState = uiState.feedbackByMessageId[msg.id] ?: 0,
+                                        onThumbsUp = { viewModel.toggleMessageFeedback(msg.id, 1) },
+                                        onThumbsDown = { viewModel.toggleMessageFeedback(msg.id, -1) },
+                                        onCopy = { copyToClipboard(context, TextSanitizer.stripEmojis(msg.text)) },
+                                        onShare = { IntentActions.shareText(context, TextSanitizer.stripEmojis(msg.text)) },
                                         onSpeakToggle = { viewModel.toggleSpeakMessage(msg) },
                                         onRegenerate = viewModel::regenerateLastResponse,
                                         onFollowUpClick = viewModel::sendFollowUp,
-                                        onOpenCanvas = { viewModel.openCanvas(msg) },
-                                        onSaveImage = viewModel::saveGeneratedImageToGallery,
-                                        onShareImage = viewModel::shareGeneratedImage
+                                        onOpenCanvas = { viewModel.openCanvas(msg) }
                                     )
                                 }
                             }
@@ -327,14 +358,46 @@ fun GeminiChatScreen(
                                         message = streaming,
                                         isLatest = false,
                                         isSpeaking = false,
+                                        feedbackState = 0,
+                                        onThumbsUp = {},
+                                        onThumbsDown = {},
                                         onCopy = {},
                                         onShare = {},
                                         onSpeakToggle = {},
                                         onRegenerate = {},
                                         onFollowUpClick = {},
-                                        onOpenCanvas = {},
-                                        onSaveImage = {},
-                                        onShareImage = {}
+                                        onOpenCanvas = {}
+                                    )
+                                }
+                            }
+                        }
+
+                        // Floating scroll-to-bottom circular button (matches reference screenshots 4 & 5)
+                        if (showScrollToBottom && totalItemCount > 0) {
+                            IconButton(
+                                onClick = {
+                                    scope.launch {
+                                        listState.animateScrollToItem(totalItemCount - 1)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 8.dp)
+                                    .testTag("scroll_to_bottom_button")
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(GeminiInputBg)
+                                        .border(1.dp, GeminiChipBorder, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ArrowDownward,
+                                        contentDescription = "Scroll to bottom",
+                                        tint = GeminiTextPrimary,
+                                        modifier = Modifier.size(19.dp)
                                     )
                                 }
                             }
@@ -397,6 +460,8 @@ fun GeminiChatScreen(
 
     if (showAttachmentSheet) {
         AttachmentPickerSheet(
+            currentMode = uiState.mode,
+            onSelectMode = viewModel::setMode,
             onDismiss = { showAttachmentSheet = false },
             onPickImage = {
                 multiPhotoPickerLauncher.launch(
@@ -495,25 +560,25 @@ fun GeminiChatScreen(
 @Composable
 private fun GeminiTopBar(
     selectedModel: GeminiModelOption,
+    currentMode: AppMode,
     showModelMenu: Boolean,
+    showOverflowMenu: Boolean,
     onMenuClick: () -> Unit,
     onToggleModelMenu: () -> Unit,
     onDismissModelMenu: () -> Unit,
     onSelectModel: (GeminiModelOption) -> Unit,
     onNewChatClick: () -> Unit,
+    onToggleOverflowMenu: () -> Unit,
+    onDismissOverflowMenu: () -> Unit,
+    onSelectMode: (AppMode) -> Unit,
+    onOpenNotes: () -> Unit,
     onSettingsClick: () -> Unit
 ) {
-    val previewAvatar = if (LocalInspectionMode.current) {
-        painterResource(R.drawable.img_profile_avatar_1798102167233)
-    } else {
-        null
-    }
-
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(horizontal = 6.dp, vertical = 6.dp),
+            .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         IconButton(
@@ -523,126 +588,170 @@ private fun GeminiTopBar(
             TwoLineMenuIcon(tint = GeminiTextPrimary)
         }
 
-        Spacer(modifier = Modifier.width(4.dp))
+        Spacer(modifier = Modifier.width(6.dp))
 
-        Row(
-            modifier = Modifier.weight(1f),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = stringResource(R.string.brand_title),
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Medium),
-                color = GeminiTextPrimary
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Box {
-                Surface(
-                    onClick = onToggleModelMenu,
-                    color = GeminiChipBg.copy(alpha = 0.85f),
-                    shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.dp, GeminiChipBorder),
-                    modifier = Modifier.testTag("model_selector_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = selectedModel.shortName,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = GeminiSoftBlue,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Icon(
-                            imageVector = Icons.Outlined.KeyboardArrowDown,
-                            contentDescription = stringResource(R.string.cd_select_model),
-                            tint = GeminiTextSecondary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
+        // Exact reference header: white "Gemini" + muted inline model name + chevron (no pill border)
+        Box(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onToggleModelMenu)
+                    .padding(horizontal = 6.dp, vertical = 10.dp)
+                    .testTag("model_selector_button"),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.brand_title),
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 20.sp
+                    ),
+                    color = GeminiTextPrimary
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = selectedModel.shortName,
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontWeight = FontWeight.Normal,
+                        fontSize = 19.sp
+                    ),
+                    color = GeminiTextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.width(2.dp))
+                Icon(
+                    imageVector = Icons.Outlined.KeyboardArrowDown,
+                    contentDescription = stringResource(R.string.cd_select_model),
+                    tint = GeminiTextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
 
-                DropdownMenu(
-                    expanded = showModelMenu,
-                    onDismissRequest = onDismissModelMenu,
-                    containerColor = GeminiSurface
-                ) {
-                    GeminiModelOption.entries.forEach { option ->
-                        val isSelected = option == selectedModel
-                        DropdownMenuItem(
-                            text = {
-                                Column {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = option.displayName,
-                                            style = MaterialTheme.typography.labelLarge.copy(
-                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
-                                            ),
-                                            color = GeminiTextPrimary
-                                        )
-                                        Text(
-                                            text = option.badge,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = GeminiSoftBlue
-                                        )
-                                    }
+            DropdownMenu(
+                expanded = showModelMenu,
+                onDismissRequest = onDismissModelMenu,
+                containerColor = GeminiSurface
+            ) {
+                GeminiModelOption.entries.forEach { option ->
+                    val isSelected = option == selectedModel
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
                                     Text(
-                                        text = option.subtitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = GeminiTextSecondary
+                                        text = option.displayName,
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                                        ),
+                                        color = GeminiTextPrimary
+                                    )
+                                    Text(
+                                        text = option.badge,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = GeminiSoftBlue
                                     )
                                 }
-                            },
-                            trailingIcon = {
-                                if (isSelected) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        tint = GeminiPrimaryBlue,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            },
-                            onClick = { onSelectModel(option) },
-                            modifier = Modifier.testTag("model_option_${option.name.lowercase()}")
-                        )
-                    }
+                                Text(
+                                    text = option.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = GeminiTextSecondary
+                                )
+                            }
+                        },
+                        trailingIcon = {
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = GeminiPrimaryBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        },
+                        onClick = { onSelectModel(option) },
+                        modifier = Modifier.testTag("model_option_${option.name.lowercase()}")
+                    )
                 }
             }
         }
 
+        val newChatCd = stringResource(R.string.cd_new_chat)
         IconButton(
             onClick = onNewChatClick,
-            modifier = Modifier.testTag("top_new_chat_button")
+            modifier = Modifier
+                .semantics { contentDescription = newChatCd }
+                .testTag("top_new_chat_button")
         ) {
-            Icon(
-                imageVector = Icons.Outlined.EditNote,
-                contentDescription = stringResource(R.string.cd_new_chat),
-                tint = GeminiTextPrimary,
-                modifier = Modifier.size(24.dp)
-            )
+            ComposeNewChatIcon(tint = GeminiTextPrimary)
         }
 
-        IconButton(
-            onClick = onSettingsClick,
-            modifier = Modifier.testTag("top_settings_button")
-        ) {
-            AsyncImage(
-                model = R.drawable.img_profile_avatar_1798102167233,
-                placeholder = previewAvatar,
-                error = previewAvatar,
-                contentDescription = stringResource(R.string.cd_profile_avatar),
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(31.dp)
-                    .clip(CircleShape)
-                    .border(1.dp, GeminiChipBorder, CircleShape)
-            )
+        Box {
+            IconButton(
+                onClick = onToggleOverflowMenu,
+                modifier = Modifier.testTag("top_settings_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = stringResource(R.string.cd_profile_avatar),
+                    tint = GeminiTextPrimary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+
+            DropdownMenu(
+                expanded = showOverflowMenu,
+                onDismissRequest = onDismissOverflowMenu,
+                containerColor = GeminiSurface
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Settings", color = GeminiTextPrimary) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = null,
+                            tint = GeminiTextSecondary
+                        )
+                    },
+                    onClick = onSettingsClick
+                )
+                DropdownMenuItem(
+                    text = { Text("Local notes", color = GeminiTextPrimary) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.StickyNote2,
+                            contentDescription = null,
+                            tint = GeminiTextSecondary
+                        )
+                    },
+                    onClick = onOpenNotes
+                )
+                AppMode.entries.forEach { modeOption ->
+                    val active = modeOption == currentMode
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "${modeOption.label} mode",
+                                color = if (active) GeminiSoftBlue else GeminiTextPrimary
+                            )
+                        },
+                        trailingIcon = {
+                            if (active) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = GeminiPrimaryBlue,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        },
+                        onClick = { onSelectMode(modeOption) }
+                    )
+                }
+            }
         }
     }
 }
@@ -693,7 +802,6 @@ private fun HomeEmptyState(
                     AppMode.TASK -> Icons.Rounded.Bolt
                     AppMode.THINK -> Icons.Outlined.Psychology
                     AppMode.SEARCH -> Icons.Outlined.Public
-                    AppMode.IMAGE -> Icons.Outlined.Image
                     AppMode.CANVAS -> Icons.Outlined.Description
                     AppMode.VOICE -> Icons.Outlined.GraphicEq
                     AppMode.CHAT -> Icons.Outlined.AutoAwesome
@@ -774,7 +882,8 @@ private fun timeBasedGreeting(): String {
 }
 
 private fun copyToClipboard(context: Context, text: String) {
+    val clean = TextSanitizer.stripEmojis(text)
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    clipboard.setPrimaryClip(ClipData.newPlainText("Gemini response", text))
+    clipboard.setPrimaryClip(ClipData.newPlainText("Gemini response", clean))
     Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
 }

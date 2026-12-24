@@ -37,7 +37,7 @@ class SettingsStore(private val context: Context) {
         AppSettings(
             defaultModel = GeminiModelOption.fromId(prefs[Keys.DEFAULT_MODEL]),
             thinkingBudget = budget,
-            searchGroundingEnabled = prefs[Keys.SEARCH_GROUNDING] ?: true,
+            searchGroundingEnabled = prefs[Keys.SEARCH_GROUNDING] ?: false,
             streamingEnabled = prefs[Keys.STREAMING] ?: true,
             followUpsEnabled = prefs[Keys.FOLLOW_UPS] ?: true,
             autoSpeakVoiceMode = prefs[Keys.AUTO_SPEAK_VOICE] ?: true,

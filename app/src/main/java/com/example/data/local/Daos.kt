@@ -38,17 +38,11 @@ interface ChatDao {
     @Query("SELECT imagePath FROM chat_messages WHERE threadId = :threadId AND imagePath IS NOT NULL")
     suspend fun getImagePathsForThread(threadId: Long): List<String>
 
-    @Query("SELECT generatedImagePath FROM chat_messages WHERE threadId = :threadId AND generatedImagePath IS NOT NULL")
-    suspend fun getGeneratedPathsForThread(threadId: Long): List<String>
-
     @Query("SELECT attachmentsJson FROM chat_messages WHERE threadId = :threadId")
     suspend fun getAttachmentsJsonForThread(threadId: Long): List<String>
 
     @Query("SELECT imagePath FROM chat_messages WHERE imagePath IS NOT NULL")
     suspend fun getAllImagePaths(): List<String>
-
-    @Query("SELECT generatedImagePath FROM chat_messages WHERE generatedImagePath IS NOT NULL")
-    suspend fun getAllGeneratedPaths(): List<String>
 
     @Query("SELECT attachmentsJson FROM chat_messages")
     suspend fun getAllAttachmentsJson(): List<String>
@@ -70,6 +64,12 @@ interface ChatDao {
 
     @Update
     suspend fun updateMessage(message: ChatMessageEntity)
+
+    @Query("UPDATE chat_messages SET text = :newText WHERE id = :messageId")
+    suspend fun updateMessageText(messageId: Long, newText: String)
+
+    @Query("DELETE FROM chat_messages WHERE threadId = :threadId AND id > :afterMessageId")
+    suspend fun deleteMessagesAfter(threadId: Long, afterMessageId: Long)
 
     @Query("DELETE FROM chat_messages WHERE id = :messageId")
     suspend fun deleteMessageById(messageId: Long)

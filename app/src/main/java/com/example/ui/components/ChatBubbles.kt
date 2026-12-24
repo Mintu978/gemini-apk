@@ -15,44 +15,50 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
+import androidx.compose.material.icons.filled.ThumbDown
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.outlined.AudioFile
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.FileUpload
+import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.Psychology
-import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.StopCircle
+import androidx.compose.material.icons.outlined.ThumbDown
+import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,12 +68,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.model.AppMode
 import com.example.data.model.AttachmentType
@@ -75,40 +83,57 @@ import com.example.data.model.ChatMessageUi
 import com.example.data.model.GroundingSource
 import com.example.data.model.SavedAttachmentMeta
 import com.example.data.model.ToolExecutionLog
+import com.example.ui.theme.GeminiBlack
 import com.example.ui.theme.GeminiChipBg
 import com.example.ui.theme.GeminiChipBorder
+import com.example.ui.theme.GeminiEditBorderBlue
 import com.example.ui.theme.GeminiErrorRed
-import com.example.ui.theme.GeminiGlowBlue
+import com.example.ui.theme.GeminiFollowUpCard
 import com.example.ui.theme.GeminiInputBg
 import com.example.ui.theme.GeminiPrimaryBlue
 import com.example.ui.theme.GeminiSoftBlue
+import com.example.ui.theme.GeminiSourcePillBg
 import com.example.ui.theme.GeminiSuccess
+import com.example.ui.theme.GeminiSurface
 import com.example.ui.theme.GeminiTextPrimary
 import com.example.ui.theme.GeminiTextSecondary
 import com.example.ui.theme.GeminiTextTertiary
 import com.example.ui.theme.GeminiUserBubble
-import com.example.util.ImageCompressor
+import com.example.ui.theme.fontFamilyForText
 import com.example.util.IntentActions
+import com.example.util.TextSanitizer
 import java.io.File
 
 @Composable
 fun UserMessageBubble(
     message: ChatMessageUi,
-    onEditPrompt: (String) -> Unit,
+    isEditing: Boolean,
+    onStartEdit: () -> Unit,
+    onCancelEdit: () -> Unit,
+    onSubmitEdit: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    if (isEditing) {
+        InlinePromptEditor(
+            initialText = message.text,
+            onCancel = onCancelEdit,
+            onUpdate = onSubmitEdit,
+            modifier = modifier
+        )
+        return
+    }
+
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 20.dp),
         horizontalArrangement = Arrangement.End
     ) {
         Column(
-            modifier = Modifier.widthIn(max = 310.dp),
+            modifier = Modifier.widthIn(max = 312.dp),
             horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Render all attached images/files cleanly
             val allAttachments = if (message.attachments.isNotEmpty()) {
                 message.attachments
             } else {
@@ -123,7 +148,9 @@ fun UserMessageBubble(
             }
 
             if (allAttachments.isNotEmpty()) {
-                val imageItems = allAttachments.filter { it.type == AttachmentType.IMAGE && !it.filePath.isNullOrBlank() && File(it.filePath).exists() }
+                val imageItems = allAttachments.filter {
+                    it.type == AttachmentType.IMAGE && !it.filePath.isNullOrBlank() && File(it.filePath).exists()
+                }
                 if (imageItems.isNotEmpty()) {
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -135,9 +162,12 @@ fun UserMessageBubble(
                                 contentDescription = img.displayName,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .size(width = if (imageItems.size == 1) 210.dp else 120.dp, height = if (imageItems.size == 1) 160.dp else 100.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .border(1.dp, GeminiChipBorder, RoundedCornerShape(16.dp))
+                                    .size(
+                                        width = if (imageItems.size == 1) 210.dp else 120.dp,
+                                        height = if (imageItems.size == 1) 160.dp else 100.dp
+                                    )
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .border(1.dp, GeminiChipBorder, RoundedCornerShape(18.dp))
                             )
                         }
                     }
@@ -152,9 +182,9 @@ fun UserMessageBubble(
                         otherItems.forEach { att ->
                             Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(RoundedCornerShape(14.dp))
                                     .background(GeminiChipBg)
-                                    .border(1.dp, GeminiChipBorder, RoundedCornerShape(12.dp))
+                                    .border(1.dp, GeminiChipBorder, RoundedCornerShape(14.dp))
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -183,95 +213,147 @@ fun UserMessageBubble(
                 }
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            // Soft dark rounded pill bubble; tap directly to edit inline like the reference Gemini app.
+            Surface(
+                onClick = onStartEdit,
+                color = GeminiUserBubble,
+                shape = RoundedCornerShape(26.dp),
+                modifier = Modifier.testTag("user_bubble_${message.id}")
             ) {
-                IconButton(onClick = { onEditPrompt(message.text) }) {
-                    Icon(
-                        imageVector = Icons.Outlined.Edit,
-                        contentDescription = "Edit prompt",
-                        tint = GeminiTextTertiary,
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
-                Surface(
-                    color = GeminiUserBubble,
-                    shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp)
-                ) {
-                    Text(
-                        text = message.text,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = GeminiTextPrimary,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp)
-                    )
-                }
+                Text(
+                    text = message.text,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontFamily = fontFamilyForText(message.text),
+                        fontSize = 16.sp,
+                        lineHeight = 23.sp
+                    ),
+                    color = GeminiTextPrimary,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 13.dp)
+                )
             }
         }
     }
 }
 
 @Composable
+private fun InlinePromptEditor(
+    initialText: String,
+    onCancel: () -> Unit,
+    onUpdate: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var draft by remember(initialText) { mutableStateOf(initialText) }
+    val canUpdate = draft.isNotBlank() && draft.trim() != initialText.trim()
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp),
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 24.dp)
+                .clip(RoundedCornerShape(26.dp))
+                .background(GeminiBlack)
+                .border(1.2.dp, GeminiEditBorderBlue, RoundedCornerShape(26.dp))
+                .padding(horizontal = 18.dp, vertical = 13.dp)
+        ) {
+            BasicTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                    fontFamily = fontFamilyForText(draft),
+                    fontSize = 16.sp,
+                    lineHeight = 23.sp,
+                    color = GeminiTextPrimary
+                ),
+                cursorBrush = SolidColor(GeminiTextPrimary),
+                maxLines = 8,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("inline_edit_input")
+            )
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(
+                onClick = onCancel,
+                modifier = Modifier.testTag("inline_edit_cancel")
+            ) {
+                Text(
+                    text = "Cancel",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                    color = GeminiTextPrimary
+                )
+            }
+            Surface(
+                onClick = { if (canUpdate) onUpdate(draft.trim()) },
+                enabled = canUpdate,
+                color = if (canUpdate) GeminiTextPrimary else GeminiInputBg,
+                shape = RoundedCornerShape(50),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("inline_edit_update")
+            ) {
+                Text(
+                    text = "Update",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                    color = if (canUpdate) GeminiBlack else GeminiTextTertiary,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 fun AssistantMessageItem(
     message: ChatMessageUi,
     isLatest: Boolean,
     isSpeaking: Boolean,
+    feedbackState: Int,
+    onThumbsUp: () -> Unit,
+    onThumbsDown: () -> Unit,
     onCopy: () -> Unit,
     onShare: () -> Unit,
     onSpeakToggle: () -> Unit,
     onRegenerate: () -> Unit,
     onFollowUpClick: (String) -> Unit,
     onOpenCanvas: () -> Unit,
-    onSaveImage: (String) -> Unit,
-    onShareImage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var thoughtExpanded by remember(message.id) { mutableStateOf(false) }
+    var showMoreMenu by remember(message.id) { mutableStateOf(false) }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(26.dp)
-                    .clip(CircleShape)
-                    .background(GeminiChipBg)
-                    .border(1.dp, GeminiChipBorder, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                GeminiSparkIcon(size = 15.dp)
-            }
-            message.modelBadge?.takeIf { it.isNotBlank() }?.let { badge ->
-                Text(
-                    text = badge,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = GeminiTextSecondary
-                )
-            }
-        }
-
-        // Collapsible Thought / Reasoning block
+        // Collapsible Thought / Reasoning block (only shown when Think mode emits thoughts)
         if (!message.thoughtText.isNullOrBlank()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(GeminiChipBg.copy(alpha = 0.8f))
-                    .border(1.dp, GeminiChipBorder, RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(GeminiChipBg)
+                    .border(1.dp, GeminiChipBorder, RoundedCornerShape(14.dp))
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
                         .clickable { thoughtExpanded = !thoughtExpanded }
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -300,11 +382,12 @@ fun AssistantMessageItem(
                 }
                 AnimatedVisibility(visible = thoughtExpanded) {
                     Text(
-                        text = message.thoughtText,
-                        style = MaterialTheme.typography.bodySmall,
+                        text = TextSanitizer.stripEmojis(message.thoughtText),
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = fontFamilyForText(message.thoughtText)
+                        ),
                         color = GeminiTextSecondary,
-                        modifier = Modifier
-                            .padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
                     )
                 }
             }
@@ -317,19 +400,8 @@ fun AssistantMessageItem(
             }
         }
 
-        // Image generation shimmer loading card
-        if (message.mode == AppMode.IMAGE && message.isStreaming && message.generatedImagePath == null) {
-            ImageGeneratingCard(statusText = message.text.ifBlank { "Generating image (may take 30–60s)…" })
-        } else if (!message.generatedImagePath.isNullOrBlank() && File(message.generatedImagePath).exists()) {
-            GeneratedImageCard(
-                filePath = message.generatedImagePath,
-                onSave = { onSaveImage(message.generatedImagePath) },
-                onShare = { onShareImage(message.generatedImagePath) }
-            )
-            if (message.text.isNotBlank()) {
-                MarkdownText(markdown = message.text, modifier = Modifier.fillMaxWidth())
-            }
-        } else if (message.isThinking && message.text.isBlank()) {
+        // Pure direct text response on OLED black (zero avatar/badge clutter above it)
+        if (message.isThinking && message.text.isBlank()) {
             ThinkingPulseRow(
                 label = if (message.mode == AppMode.THINK || message.modelBadge?.contains("Think") == true) {
                     "Thinking deeply…"
@@ -338,7 +410,6 @@ fun AssistantMessageItem(
                 }
             )
         } else if (message.text.isNotBlank()) {
-            // Canvas drafting mode card with Open Canvas preview sheet button
             if (message.mode == AppMode.CANVAS && !message.isStreaming) {
                 CanvasDraftCard(
                     title = message.canvasTitle ?: "Canvas Draft",
@@ -351,13 +422,12 @@ fun AssistantMessageItem(
             }
         }
 
-        // Grounding web sources
+        // Compact muted inline grounding source pills matching screenshot 5 ("History Guessing Game", "Time and Date")
         if (message.sources.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 message.sources.forEach { source ->
                     SourceChip(
@@ -368,13 +438,122 @@ fun AssistantMessageItem(
             }
         }
 
-        // Action row (only after streaming finishes)
+        // Follow-up heading + dark rounded cards with right-aligned curved return arrows (Screenshots 1 & 2)
+        if (isLatest && !message.isStreaming && message.followUps.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            val heading = TextSanitizer.stripEmojis(
+                message.followUpHeading?.takeIf { it.isNotBlank() } ?: "A few ways we can jump in:"
+            )
+            Text(
+                text = heading,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontFamily = fontFamilyForText(heading),
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 18.sp,
+                    lineHeight = 24.sp
+                ),
+                color = GeminiTextPrimary
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                message.followUps.forEachIndexed { idx, question ->
+                    val cleanQ = TextSanitizer.stripEmojis(question)
+                    Surface(
+                        onClick = { onFollowUpClick(cleanQ) },
+                        color = GeminiFollowUpCard,
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("follow_up_chip_$idx")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 17.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = cleanQ,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontFamily = fontFamilyForText(cleanQ),
+                                    fontSize = 15.sp,
+                                    lineHeight = 21.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                color = GeminiTextPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 14.dp)
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardReturn,
+                                contentDescription = null,
+                                tint = GeminiTextPrimary.copy(alpha = 0.85f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Exact minimal action bar matching Screenshot 1: 👍 👎 ↻ ⇧ ⧉ •••
         if (!message.isStreaming && message.text.isNotBlank()) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                horizontalArrangement = Arrangement.spacedBy(0.dp)
             ) {
+                IconButton(
+                    onClick = onThumbsUp,
+                    modifier = Modifier.testTag("action_thumbs_up")
+                ) {
+                    Icon(
+                        imageVector = if (feedbackState == 1) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
+                        contentDescription = "Good response",
+                        tint = if (feedbackState == 1) GeminiTextPrimary else GeminiTextSecondary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onThumbsDown,
+                    modifier = Modifier.testTag("action_thumbs_down")
+                ) {
+                    Icon(
+                        imageVector = if (feedbackState == -1) Icons.Filled.ThumbDown else Icons.Outlined.ThumbDown,
+                        contentDescription = "Bad response",
+                        tint = if (feedbackState == -1) GeminiTextPrimary else GeminiTextSecondary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                if (isLatest) {
+                    IconButton(
+                        onClick = onRegenerate,
+                        modifier = Modifier.testTag("action_regenerate_response")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = "Regenerate response",
+                            tint = GeminiTextSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onShare,
+                    modifier = Modifier.testTag("action_share_response")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.FileUpload,
+                        contentDescription = "Share response",
+                        tint = GeminiTextSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
                 IconButton(
                     onClick = onCopy,
                     modifier = Modifier.testTag("action_copy_response")
@@ -386,175 +565,60 @@ fun AssistantMessageItem(
                         modifier = Modifier.size(18.dp)
                     )
                 }
-                IconButton(
-                    onClick = onShare,
-                    modifier = Modifier.testTag("action_share_response")
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Share,
-                        contentDescription = "Share response",
-                        tint = GeminiTextSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                IconButton(
-                    onClick = onSpeakToggle,
-                    modifier = Modifier.testTag("action_speak_response")
-                ) {
-                    Icon(
-                        imageVector = if (isSpeaking) Icons.Outlined.StopCircle else Icons.AutoMirrored.Outlined.VolumeUp,
-                        contentDescription = if (isSpeaking) "Stop reading" else "Read aloud",
-                        tint = if (isSpeaking) GeminiPrimaryBlue else GeminiTextSecondary,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-                if (message.text.length > 260 || message.text.contains("```")) {
+                Box {
                     IconButton(
-                        onClick = onOpenCanvas,
-                        modifier = Modifier.testTag("action_open_canvas")
+                        onClick = { showMoreMenu = true },
+                        modifier = Modifier.testTag("action_more_response")
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.OpenInFull,
-                            contentDescription = "Open in Canvas",
+                            imageVector = Icons.Outlined.MoreHoriz,
+                            contentDescription = "More options",
                             tint = GeminiTextSecondary,
-                            modifier = Modifier.size(17.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
-                }
-                if (isLatest) {
-                    IconButton(
-                        onClick = onRegenerate,
-                        modifier = Modifier.testTag("action_regenerate_response")
+                    DropdownMenu(
+                        expanded = showMoreMenu,
+                        onDismissRequest = { showMoreMenu = false },
+                        containerColor = GeminiSurface
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Refresh,
-                            contentDescription = "Regenerate response",
-                            tint = GeminiTextSecondary,
-                            modifier = Modifier.size(19.dp)
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (isSpeaking) "Stop reading" else "Read aloud",
+                                    color = GeminiTextPrimary
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (isSpeaking) Icons.Outlined.StopCircle else Icons.AutoMirrored.Outlined.VolumeUp,
+                                    contentDescription = null,
+                                    tint = if (isSpeaking) GeminiPrimaryBlue else GeminiTextSecondary
+                                )
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                onSpeakToggle()
+                            }
                         )
-                    }
-                }
-            }
-        }
-
-        // Follow-up suggestions on latest message
-        if (isLatest && !message.isStreaming && message.followUps.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(2.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                message.followUps.forEachIndexed { idx, question ->
-                    Surface(
-                        onClick = { onFollowUpClick(question) },
-                        color = GeminiChipBg.copy(alpha = 0.85f),
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, GeminiChipBorder),
-                        modifier = Modifier.testTag("follow_up_chip_$idx")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.AutoAwesome,
-                                contentDescription = null,
-                                tint = GeminiPrimaryBlue,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Text(
-                                text = question,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = GeminiTextPrimary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                        if (message.text.length > 200 || message.text.contains("```") || message.mode == AppMode.CANVAS) {
+                            DropdownMenuItem(
+                                text = { Text("Open in Canvas", color = GeminiTextPrimary) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.OpenInFull,
+                                        contentDescription = null,
+                                        tint = GeminiTextSecondary
+                                    )
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    onOpenCanvas()
+                                }
                             )
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ImageGeneratingCard(statusText: String) {
-    val pulse = rememberInfiniteTransition(label = "imgPulse")
-    val alpha by pulse.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0.9f,
-        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse),
-        label = "imgAlpha"
-    )
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .aspectRatio(1f)
-            .clip(RoundedCornerShape(18.dp))
-            .background(GeminiGlowBlue.copy(alpha = 0.35f * alpha))
-            .border(1.dp, GeminiChipBorder, RoundedCornerShape(18.dp)),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.padding(24.dp)
-        ) {
-            CircularProgressIndicator(
-                color = GeminiSoftBlue,
-                strokeWidth = 2.5.dp,
-                modifier = Modifier.size(28.dp)
-            )
-            Text(
-                text = statusText,
-                style = MaterialTheme.typography.bodyMedium,
-                color = GeminiTextSecondary
-            )
-        }
-    }
-}
-
-@Composable
-private fun GeneratedImageCard(
-    filePath: String,
-    onSave: () -> Unit,
-    onShare: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(GeminiChipBg)
-            .border(1.dp, GeminiChipBorder, RoundedCornerShape(18.dp))
-    ) {
-        AsyncImage(
-            model = File(filePath),
-            contentDescription = "Generated image",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.End
-        ) {
-            IconButton(onClick = onSave) {
-                Icon(
-                    imageVector = Icons.Outlined.Download,
-                    contentDescription = "Save image to gallery",
-                    tint = GeminiSoftBlue,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            IconButton(onClick = onShare) {
-                Icon(
-                    imageVector = Icons.Outlined.Share,
-                    contentDescription = "Share image",
-                    tint = GeminiSoftBlue,
-                    modifier = Modifier.size(19.dp)
-                )
             }
         }
     }
@@ -570,8 +634,8 @@ private fun CanvasDraftCard(
     Surface(
         onClick = onOpenCanvas,
         color = GeminiInputBg,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, GeminiPrimaryBlue.copy(alpha = 0.4f)),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, GeminiChipBorder),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("canvas_draft_card")
@@ -631,7 +695,7 @@ private fun CanvasDraftCard(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "Tap to inspect, edit-copy, or export",
+                text = "Tap to inspect, copy, or export",
                 style = MaterialTheme.typography.labelSmall,
                 color = GeminiSoftBlue
             )
@@ -644,12 +708,12 @@ private fun ToolExecutionCard(log: ToolExecutionLog) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(GeminiChipBg)
             .border(
                 1.dp,
                 if (log.success) GeminiChipBorder else GeminiErrorRed.copy(alpha = 0.45f),
-                RoundedCornerShape(12.dp)
+                RoundedCornerShape(14.dp)
             )
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -698,29 +762,24 @@ private fun SourceChip(
     source: GroundingSource,
     onClick: () -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(GeminiChipBg)
-            .border(1.dp, GeminiChipBorder, RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    Surface(
+        onClick = onClick,
+        color = GeminiSourcePillBg,
+        shape = RoundedCornerShape(50),
+        modifier = Modifier.minimumInteractiveComponentSize()
     ) {
-        Icon(
-            imageVector = Icons.Outlined.Public,
-            contentDescription = null,
-            tint = GeminiPrimaryBlue,
-            modifier = Modifier.size(14.dp)
-        )
         Text(
             text = source.title,
-            style = MaterialTheme.typography.labelMedium,
-            color = GeminiSoftBlue,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Normal
+            ),
+            color = GeminiTextSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 180.dp)
+            modifier = Modifier
+                .widthIn(max = 200.dp)
+                .padding(horizontal = 11.dp, vertical = 5.dp)
         )
     }
 }
@@ -753,7 +812,7 @@ private fun ThinkingPulseRow(label: String) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
-            color = GeminiSoftBlue
+            color = GeminiTextSecondary
         )
     }
 }

@@ -92,10 +92,10 @@ class ChatRepository(
         mode: AppMode,
         modelId: String,
         modelBadge: String?,
-        generatedImagePath: String? = null,
         toolLogs: List<ToolExecutionLog> = emptyList(),
         sources: List<GroundingSource> = emptyList(),
         followUps: List<String> = emptyList(),
+        followUpHeading: String? = null,
         canvasTitle: String? = null,
         isError: Boolean = false
     ): Long {
@@ -110,15 +110,19 @@ class ChatRepository(
                 modelId = modelId,
                 modelBadge = modelBadge,
                 mode = mode.name,
-                generatedImagePath = generatedImagePath,
                 toolLogsJson = encodeToolLogs(toolLogs),
                 sourcesJson = encodeSources(sources),
-                followUpsJson = encodeStringList(followUps),
+                followUpsJson = encodeFollowUps(followUpHeading, followUps),
                 canvasTitle = canvasTitle,
                 isError = isError,
                 createdAt = now
             )
         )
+    }
+
+    suspend fun updateUserPromptAndTruncate(threadId: Long, messageId: Long, newText: String) {
+        chatDao.updateMessageText(messageId, newText.trim())
+        chatDao.deleteMessagesAfter(threadId, messageId)
     }
 
     suspend fun deleteMessage(messageId: Long) {
@@ -127,7 +131,6 @@ class ChatRepository(
 
     suspend fun deleteThread(threadId: Long) {
         chatDao.getImagePathsForThread(threadId).forEach { ImageCompressor.deleteAttachmentFile(it) }
-        chatDao.getGeneratedPathsForThread(threadId).forEach { ImageCompressor.deleteAttachmentFile(it) }
         chatDao.getAttachmentsJsonForThread(threadId).forEach { raw ->
             decodeAttachments(raw).forEach { ImageCompressor.deleteAttachmentFile(it.filePath) }
         }
@@ -136,7 +139,6 @@ class ChatRepository(
 
     suspend fun clearAllThreads() {
         chatDao.getAllImagePaths().forEach { ImageCompressor.deleteAttachmentFile(it) }
-        chatDao.getAllGeneratedPaths().forEach { ImageCompressor.deleteAttachmentFile(it) }
         chatDao.getAllAttachmentsJson().forEach { raw ->
             decodeAttachments(raw).forEach { ImageCompressor.deleteAttachmentFile(it.filePath) }
         }
@@ -170,27 +172,30 @@ class ChatRepository(
         return if (singleLine.length > 42) singleLine.take(42).trimEnd() + "…" else singleLine
     }
 
-    private fun ChatMessageEntity.toUi(): ChatMessageUi = ChatMessageUi(
-        id = id,
-        threadId = threadId,
-        role = if (role == MessageRole.USER.name) MessageRole.USER else MessageRole.MODEL,
-        text = text,
-        thoughtText = thoughtText,
-        modelId = modelId,
-        modelBadge = modelBadge,
-        mode = runCatching { AppMode.valueOf(mode) }.getOrDefault(AppMode.CHAT),
-        imagePath = imagePath,
-        generatedImagePath = generatedImagePath,
-        attachmentName = attachmentName,
-        attachmentText = attachmentText,
-        attachments = decodeAttachments(attachmentsJson),
-        toolLogs = decodeToolLogs(toolLogsJson),
-        sources = decodeSources(sourcesJson),
-        followUps = decodeStringList(followUpsJson),
-        canvasTitle = canvasTitle,
-        isError = isError,
-        createdAt = createdAt
-    )
+    private fun ChatMessageEntity.toUi(): ChatMessageUi {
+        val (heading, items) = decodeFollowUps(followUpsJson)
+        return ChatMessageUi(
+            id = id,
+            threadId = threadId,
+            role = if (role == MessageRole.USER.name) MessageRole.USER else MessageRole.MODEL,
+            text = text,
+            thoughtText = thoughtText,
+            modelId = modelId,
+            modelBadge = modelBadge,
+            mode = runCatching { AppMode.valueOf(mode) }.getOrDefault(AppMode.CHAT),
+            imagePath = imagePath,
+            attachmentName = attachmentName,
+            attachmentText = attachmentText,
+            attachments = decodeAttachments(attachmentsJson),
+            toolLogs = decodeToolLogs(toolLogsJson),
+            sources = decodeSources(sourcesJson),
+            followUps = items,
+            followUpHeading = heading,
+            canvasTitle = canvasTitle,
+            isError = isError,
+            createdAt = createdAt
+        )
+    }
 
     private fun NoteEntity.toUi(): LocalNoteUi = LocalNoteUi(id = id, title = title, content = content, updatedAt = updatedAt)
 
@@ -266,16 +271,33 @@ class ChatRepository(
         }
     }.getOrDefault(emptyList())
 
-    private fun encodeStringList(items: List<String>): String {
+    private fun encodeFollowUps(heading: String?, items: List<String>): String {
         val arr = JSONArray()
         items.forEach { arr.put(it) }
-        return arr.toString()
+        return if (heading.isNullOrBlank()) {
+            arr.toString()
+        } else {
+            JSONObject()
+                .put("heading", heading)
+                .put("items", arr)
+                .toString()
+        }
     }
 
-    private fun decodeStringList(raw: String): List<String> = runCatching {
-        val arr = JSONArray(raw)
-        (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() } }
-    }.getOrDefault(emptyList())
+    private fun decodeFollowUps(raw: String): Pair<String?, List<String>> = runCatching {
+        val trimmed = raw.trim()
+        if (trimmed.startsWith("{")) {
+            val obj = JSONObject(trimmed)
+            val heading = obj.optString("heading").takeIf { it.isNotBlank() }
+            val arr = obj.optJSONArray("items") ?: JSONArray()
+            val items = (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() } }
+            heading to items
+        } else {
+            val arr = JSONArray(trimmed)
+            val items = (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() } }
+            null to items
+        }
+    }.getOrDefault(null to emptyList())
 
     companion object {
         const val MAX_CONTEXT_MESSAGES = 12

@@ -1,24 +1,17 @@
 package com.example.util
 
-import android.content.ContentValues
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
 import android.provider.OpenableColumns
-import androidx.core.content.FileProvider
 import androidx.core.graphics.scale
 import com.example.data.model.AttachmentType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Locale
 import java.util.UUID
@@ -131,73 +124,6 @@ object ImageCompressor {
             } finally {
                 if (scaled !== bitmap) scaled.recycle()
             }
-        }
-    }
-
-    suspend fun saveGeneratedImage(
-        context: Context,
-        bitmap: Bitmap
-    ): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            val file = writeBitmapFile(context, "generated", "gen_${UUID.randomUUID()}.png", bitmap, isPng = true)
-            file.absolutePath
-        }
-    }
-
-    suspend fun saveImageToGallery(
-        context: Context,
-        filePath: String,
-        displayName: String = "Gemini_${System.currentTimeMillis()}.png"
-    ): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            val src = File(filePath)
-            if (!src.exists()) error("Image file not found.")
-            val mime = if (filePath.endsWith(".png", true)) "image/png" else "image/jpeg"
-            val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
-                put(MediaStore.Images.Media.MIME_TYPE, mime)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/GeminiLite")
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
-                }
-            }
-            val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                ?: error("Unable to create gallery entry.")
-            resolver.openOutputStream(uri)?.use { out ->
-                FileInputStream(src).use { input ->
-                    input.copyTo(out, bufferSize = 16 * 1024)
-                }
-            } ?: error("Unable to write image to gallery.")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                values.clear()
-                values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-            }
-            "Saved to Pictures/GeminiLite"
-        }
-    }
-
-    fun shareImageFile(context: Context, filePath: String): Result<String> {
-        return runCatching {
-            val file = File(filePath)
-            if (!file.exists()) error("Image file not found.")
-            val uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                file
-            )
-            val mime = if (filePath.endsWith(".png", true)) "image/png" else "image/jpeg"
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                type = mime
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            val chooser = Intent.createChooser(intent, "Share image").apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(chooser)
-            "Opened share sheet."
         }
     }
 
@@ -332,15 +258,12 @@ object ImageCompressor {
         context: Context,
         folder: String,
         fileName: String,
-        bitmap: Bitmap,
-        isPng: Boolean = false
+        bitmap: Bitmap
     ): File {
         val dir = File(context.filesDir, folder).apply { mkdirs() }
         val file = File(dir, fileName)
         FileOutputStream(file).use { out ->
-            val format = if (isPng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
-            val quality = if (isPng) 100 else JPEG_QUALITY
-            bitmap.compress(format, quality, out)
+            bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
         }
         return file
     }
