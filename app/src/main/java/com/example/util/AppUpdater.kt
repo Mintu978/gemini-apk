@@ -17,8 +17,13 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.os.SystemClock
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
@@ -46,6 +51,8 @@ object AppUpdater {
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .callTimeout(180, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
+            .retryOnConnectionFailure(true)
             .followRedirects(true)
             .build()
     }
@@ -175,6 +182,7 @@ object AppUpdater {
             val dest = File(updatesDir, "gemini-lite-update.apk")
             val request = Request.Builder()
                 .url(info.downloadUrl)
+                .header("Accept-Encoding", "identity")
                 .header("User-Agent", "GeminiLiteAndroid/${BuildConfig.VERSION_NAME}")
                 .build()
 
@@ -185,19 +193,29 @@ object AppUpdater {
                 val body = response.body ?: error("Empty download response from GitHub.")
                 val totalBytes = body.contentLength().takeIf { it > 0L } ?: info.apkSizeBytes
                 var downloaded = 0L
+                var lastProgressMs = 0L
+                var lastPercent = -1
 
                 body.byteStream().use { input ->
-                    FileOutputStream(dest).use { output ->
-                        val buffer = ByteArray(16 * 1024)
+                    BufferedOutputStream(FileOutputStream(dest), 256 * 1024).use { output ->
+                        val buffer = ByteArray(128 * 1024)
                         while (true) {
                             val read = input.read(buffer)
                             if (read <= 0) break
                             output.write(buffer, 0, read)
                             downloaded += read
                             if (totalBytes > 0L) {
-                                onProgress((downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f))
+                                val fraction = (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                                val percent = (fraction * 100f).toInt()
+                                val now = SystemClock.elapsedRealtime()
+                                if (percent != lastPercent && (now - lastProgressMs >= 100L || percent >= 100)) {
+                                    lastProgressMs = now
+                                    lastPercent = percent
+                                    onProgress(fraction)
+                                }
                             }
                         }
+                        output.flush()
                     }
                 }
             }
@@ -220,13 +238,38 @@ object AppUpdater {
 
     fun openInstallPermissionSettings(context: Context): Result<Unit> = runCatching {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val intent = Intent(
+            val primaryIntent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 "package:${context.packageName}".toUri()
             ).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
+            if (primaryIntent.resolveActivity(context.packageManager) != null) {
+                context.startActivity(primaryIntent)
+            } else {
+                val fallbackIntent = Intent(Settings.ACTION_SECURITY_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(fallbackIntent)
+            }
+        }
+    }
+
+    private fun readArchiveInfo(pm: PackageManager, apkPath: String): PackageInfo? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(apkPath, PackageManager.PackageInfoFlags.of(0L))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageArchiveInfo(apkPath, 0)
+        }
+    }
+
+    private fun extractVersionCode(info: PackageInfo): Long {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode.toLong()
         }
     }
 
@@ -239,6 +282,24 @@ object AppUpdater {
             if (!file.exists() || file.length() == 0L) {
                 return InstallLaunchResult.Error("Update APK file not found. Please download it again.")
             }
+
+            val pm = context.packageManager
+            val archiveInfo = readArchiveInfo(pm, file.absolutePath)
+                ?: return InstallLaunchResult.Error("Downloaded APK is corrupted or incomplete. Please download it again.")
+
+            if (archiveInfo.packageName != context.packageName) {
+                return InstallLaunchResult.Error(
+                    "Downloaded APK package (${archiveInfo.packageName}) doesn't match this app."
+                )
+            }
+
+            val archiveVersionCode = extractVersionCode(archiveInfo)
+            if (archiveVersionCode < BuildConfig.VERSION_CODE.toLong()) {
+                return InstallLaunchResult.Error(
+                    "Downloaded build (code $archiveVersionCode) is older than installed (code ${BuildConfig.VERSION_CODE})."
+                )
+            }
+
             val apkUri: Uri = FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",
@@ -247,8 +308,27 @@ object AppUpdater {
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(apkUri, "application/vnd.android.package-archive")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
+
+            val resolvedActivities = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(intent, 0)
+            }
+            if (resolvedActivities.isEmpty()) {
+                return InstallLaunchResult.Error("No Android package installer available on this device.")
+            }
+            resolvedActivities.forEach { info ->
+                context.grantUriPermission(
+                    info.activityInfo.packageName,
+                    apkUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+
             context.startActivity(intent)
             InstallLaunchResult.Launched
         }.getOrElse { err ->

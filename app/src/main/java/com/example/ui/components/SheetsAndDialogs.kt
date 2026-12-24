@@ -1078,7 +1078,14 @@ fun AppUpdateAvailableDialog(
                 textContentColor = GeminiTextSecondary,
                 title = { Text("Ready to install ${updateState.info.tagName}") },
                 text = {
-                    Text("The latest APK finished downloading. Tap Install to update Gemini Lite.")
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("The latest APK finished downloading. Tap Install to update Gemini Lite.")
+                        Text(
+                            text = "If Android says \"App not installed\", uninstall the previous copy once (different signing key) and install again.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = GeminiTextTertiary
+                        )
+                    }
                 },
                 dismissButton = {
                     TextButton(onClick = onDismiss) {
